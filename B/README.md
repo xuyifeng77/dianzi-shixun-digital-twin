@@ -1,4 +1,4 @@
-﻿# B · 视觉节点
+# B · 视觉节点
 
 > 角色：**两块 Duo 从插电没反应到连跑 1 h 不掉**；桥接脚本 `duo_bridge_v1_5.py`（v1.5.2）责任人。
 > 本文件夹：B 岗作业书、桥接、采集脚本与证据。共享材料见 [`../共享/`](../共享/)。
@@ -28,9 +28,9 @@
 | [`test_bridge_v1_5.py`](test_bridge_v1_5.py) | 离线单测 257 行 **29 项**（不需 UNO、不需看板） | 11-29 全过 |
 | [`capture_alpha.py`](capture_alpha.py) / [`capture_beta.py`](capture_beta.py) | α 原始流 / β 仅结论的采集程序（99 / 176 行） | 11-25 |
 | [`serial_rtt.py`](serial_rtt.py) | 串口时延打点（146 行） | 11-25 |
-| [`tools/loopback_serial_check.py`](tools/loopback_serial_check.py) | com0com 回环 13 项检查（159 行） | 11-28 |
-| [`tools/rtt_pc.py`](tools/rtt_pc.py) | PC 侧 RTT 统计（130 行） | 11-28 |
-| [`tools/clock_skew.ps1`](tools/clock_skew.ps1) | 板/PC 时钟偏差测量（72 行） | 11-28 |
+| [`tools/loopback_serial_check.py`](tools/loopback_serial_check.py) | com0com 回环 13 项检查（159 行） | 11-29 入库 |
+| [`tools/rtt_pc.py`](tools/rtt_pc.py) | PC 侧 RTT 统计（130 行） | 11-29 |
+| [`tools/clock_skew.ps1`](tools/clock_skew.ps1) | 板/PC 时钟偏差测量（72 行） | 11-27 |
 | [`tools/find_boards.ps1`](tools/find_boards.ps1) | 扫网段找板、核对 MAC（93 行） | 11-29 |
 | [`回执-2026-11-28-B.md`](回执-2026-11-28-B.md) | **对 A 的 4 条回执**（契约 4、节点名、pattern_ms、DASH_URL），150 行 | 11-28；A 已收讫（`A/22`） |
 | [`契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md`](契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md) | **v1.1 提案稿**：在 v1.0 七类上增 §九 `tailgate`；标题"定稿待签"是旧名 | **未批**；现行仍是 `A/17` v1.0，`tailgate` 是否升版待 A 裁 |

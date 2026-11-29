@@ -23,9 +23,9 @@
 | [`A-D1-2-代码项清单.md`](A-D1-2-代码项清单.md) | 代码侧整改 7 项（含 B 的端口那项） | 11-23 |
 | [`UNO_Node/UNO_Node.ino`](UNO_Node/UNO_Node.ino) | UNO 固件 **v1.2（454 行，现行）**：ASCII `@E`/`@A`/`@L` 帧、门禁状态机、8 路传感器；含 P0-4/P1-3/P1-4/P1-5 六处修复 | 现行 |
 | [`UNO_Node/UNO_Node_v1.1.bak`](UNO_Node/UNO_Node_v1.1.bak) | v1.1 存档（**373 行**）；`06`/`A-D1-3` 里的行号引用对应这一版，答辩讲"改了什么"用 | 归档，勿编译 |
-| [`测试/parse_test.cpp`](测试/parse_test.cpp) | 主机端 267 行回归：`parseCmd` 合法/非法帧、边界、拒绝路径 | **18/18 通过**（11-25） |
+| [`测试/parse_test.cpp`](测试/parse_test.cpp) | 主机端 267 行回归：`parseCmd` 合法/非法帧、边界、拒绝路径 | **18/18 通过**（11-26） |
 | [`测试/run_test.ps1`](测试/run_test.ps1) / [`测试/duo_sim.ps1`](测试/duo_sim.ps1) | 一键编译运行 / Duo 侧模拟发帧 | 现行 |
-| `测试/stubs/` | 11 个 Arduino 库桩头（`Arduino.h`、`DHT.h`、`MFRC522.h`、`Servo.h`、`Wire.h` 等），无硬件也能编 | 11-25 |
+| `测试/stubs/` | 11 个 Arduino 库桩头（`Arduino.h`、`DHT.h`、`MFRC522.h`、`Servo.h`、`Wire.h` 等），无硬件也能编 | 11-26 |
 | [`buzzer_check/buzzer_check.ino`](buzzer_check/buzzer_check.ino) | 蜂鸣器有源/无源判定 + 节奏演示（对应 [`../A/13-决策记录`](../A/13-决策记录-有源蜂鸣器与A板IP.md)） | 新建可用 |
 | [`项目说明书.md`](项目说明书.md) | 单节点精简版项目档案（被验收的那一版） | 现行 |
 | [`可行性验证报告.md`](可行性验证报告.md) | 可行性验证 + 5 类固件缺陷修复 + 上机复验清单（**复验项全部待硬件**） | 现行 |
