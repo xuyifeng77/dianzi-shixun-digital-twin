@@ -29,10 +29,10 @@
 
 ```powershell
 # 单个文件
-scp root@192.168.1.101:/root/soak.csv "D:\DSHworkspace\B岗-上手指导\证据\D4\"
+scp root@192.168.1.101:/root/soak.csv "D:\DSHworkspace\01-电子实训B岗\B岗-上手指导\证据\D4\"
 
 # 整个目录
-scp -r root@192.168.1.101:/root/logs "D:\DSHworkspace\B岗-上手指导\证据\D5\"
+scp -r root@192.168.1.101:/root/logs "D:\DSHworkspace\01-电子实训B岗\B岗-上手指导\证据\D5\"
 ```
 
 > 别忘了把 IP 换成当天实际的地址。

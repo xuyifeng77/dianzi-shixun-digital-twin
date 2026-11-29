@@ -24,7 +24,7 @@
 
 ```sh
 # 看两块板在不在
-powershell -File D:\DSHworkspace\B岗-上手指导\code\find_boards.ps1
+powershell -File D:\DSHworkspace\01-电子实训B岗\B岗-上手指导\code\find_boards.ps1
 
 # β 采集（A 板，注意 DASH_URL 每次按实际 PC IP 改）
 cd /root && DASH_URL=http://<PC_IP>:8000/ingest python3 capture_beta.py 2>&1 | tee /root/beta.log
