@@ -17,8 +17,8 @@
 | 双板同时在线 | ✅ 双路 RTSP 同屏 | `B/evidence/D6` |
 | α/β 采集 | ✅ 每组 3 次中位数 | `B/evidence/D7`、`D8` |
 | 扩根分区 / NTP / 蓝灯 | ✅ 两板 29G | `B/evidence/` |
-| 桥接上机联调 | ❌ 等 UNO | — |
-| PC 侧串口宿主（落①后） | ❌ 未写 | — |
+| 桥接上机联调 | 🟡 代码侧完成，等 UNO 验物理口 | `B/duo_bridge_v1_5.py` v1.5.1 + `B/tools/loopback_serial_check.py`（com0com 端到端 PASS） |
+| PC 侧串口宿主（落①后） | ✅ 11-28 | `B/bridge_host_pc.ps1`（`-Com COM11 -Node milky-a`）；本机用 COM7↔COM8 虚拟对走通全链 |
 
 ## 3. 下一步命令
 
@@ -40,8 +40,22 @@ B=$(cat /sys/class/net/eth0/statistics/tx_bytes); echo $(( (B-A)/60 )) B/s
 grep -c "post" /root/beta.log
 ```
 
+```powershell
+# PC 串口宿主（① 路线，UNO 插 PC）
+cd B
+.\bridge_host_pc.ps1 -ListCom                      # 先看是哪个 COM
+.\bridge_host_pc.ps1 -Com COM11 -Node milky-a      # 正式跑
+
+# 没有 UNO 时验链路（com0com 虚拟对）
+python tools\loopback_serial_check.py --a COM7 --b COM8
+python -m unittest test_bridge_v1_5.py
+
+# T5a 往返（真 UNO 到货后）
+python tools\rtt_pc.py COM11 20 --raw
+```
+
 ## 4. 卡在哪
 
-- **要 UNO**：D5 桥接三项自测、T2 host 枚举、T5a 时延，全排在"UNO 到手"之后（`17-待交清单` B-4/B-5）。
-- **要 D 的看板 IP**：`SERVER` 现写 `192.168.5.20`，需 D 回填实测值（B-3）。
-- **要 A/D 定 node 值域**：A 写 `milky-a`，D 写 `nodeA`，未统一（我按 `nodeA` 实现）。
+- **要 UNO**：T2 host 枚举、T5a 时延、D5 的物理口自测（`17-待交清单` B-4/B-5/B-11）。代码侧已用 com0com 验完，只差真口。
+- **要 D 的看板 IP**：`SERVER` 现写 `192.168.5.20`，需 D 回填实测值（B-3）。默认值已改到 `.20`，D 实测不同再改一处常量。
+- ~~要 A/D 定 node 值域~~ ✅ 11-28 已统一为 `milky-a…milky-d`（A/19）：主值 `milky-*`，旧 `nodeA…nodeD` 只归一 + WARN。

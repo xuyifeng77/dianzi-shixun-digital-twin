@@ -14,14 +14,14 @@ beta_count_report.py —— β 架构采集（真实人数版）
   3. 打印**不是每帧一次**（观测到的间隔从几十毫秒到数秒不等），
      因此**不能**用它反推推理帧率——`fps` / `frame_ms` 这两个字段是伪量，已从本脚本移除。
 
-字段设计：
-  {"type":"infer","node":"nodeA","ts":...,"count":N,"age_s":k}
+字段设计（契约 4 §3 第 7 类，直接 POST，不经串口）：
+  {"type":"infer","node":"milky-b","ts":...,"count":N,"age_s":k}
     count  最近一次解析到的人数（0 表示画面中无人）
     age_s  距上次打印 face count 的秒数（越大说明数据越陈旧，便于事后判断可信度）
 
-用法：
-  DASH_URL=http://192.168.5.5:8000/ingest python3 beta_count_report.py 2>&1 | tee /root/beta_count.log
-  DASH_URL=http://192.168.5.5:8000/ingest NODE=nodeB python3 beta_count_report.py   # B 板
+用法（v1.5.1 起默认值已按契约 5 改成 milky-b / .20）：
+  python3 capture_beta.py 2>&1 | tee /root/beta_count.log
+  DASH_URL=http://192.168.5.20:8000/ingest NODE=milky-b python3 capture_beta.py   # B 板
 
 前提：跑之前必须先把开机自启的 sample_vi_fd 停掉（kill，不加 -9），否则 VPSS 被占。
 """
@@ -34,10 +34,30 @@ import threading
 import time
 import urllib.request
 
-DASH_URL = os.environ.get("DASH_URL", "http://192.168.5.5:8000/ingest")
-NODE     = os.environ.get("NODE", "nodeA")
+DASH_URL = os.environ.get("DASH_URL", "http://192.168.5.20:8000/ingest")
 INTERVAL = float(os.environ.get("INTERVAL", "2"))
 CMD      = os.environ.get("CAM_CMD", "camera-test.sh")
+
+# 契约 5 §一 / A-19 §3.1：主值只认 milky-a…milky-d，旧别名归一 + WARN
+_NODES = ("milky-a", "milky-b", "milky-c", "milky-d")
+_ALIAS = {"nodea": "milky-a", "nodeb": "milky-b",
+          "nodec": "milky-c", "noded": "milky-d"}
+
+
+def _norm_node(raw):
+    s = str(raw or "").strip()
+    low = s.lower()
+    if low in _NODES:
+        return low
+    if low in _ALIAS:
+        print("[warn] alias node=%r -> %r（契约 5 只认 milky-*）"
+              % (s, _ALIAS[low]), flush=True)
+        return _ALIAS[low]
+    raise SystemExit("NODE=%r 不在白名单 %s（旧别名仅 nodeA…nodeD）"
+                     % (s, " / ".join(_NODES)))
+
+
+NODE = _norm_node(os.environ.get("NODE", "milky-b"))
 
 PAT = re.compile(r"face\s*count\s*[:=]\s*(\d+)", re.I)
 

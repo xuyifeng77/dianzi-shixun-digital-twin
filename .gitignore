@@ -29,3 +29,6 @@ venv/
 /D/run_*.log
 /D/run_*.err
 /D/data/mock/
+
+# ===== B 侧运行日志（不虚拟串口调试产物）=====
+/B/*.log
