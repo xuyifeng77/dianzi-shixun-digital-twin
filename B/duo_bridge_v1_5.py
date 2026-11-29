@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 duo_bridge v1.5.1 —— 契约 1 v1.1 串口帧 → 契约 4 v1.0 JSON，Duo / PC 同一份脚本
@@ -63,7 +63,7 @@ import threading
 import time
 import urllib.request
 
-BUILD = "v1.5.1"
+BUILD = "v1.5.2"
 
 # ---------------------------------------------------------------- 契约常量
 
@@ -75,6 +75,10 @@ NODE_ALIASES = {"nodea": "milky-a", "nodeb": "milky-b",
 SRC_ENUM = ("NONE", "SMOKE", "FLAME", "TEMP")        # 契约 4 §3.2
 PATTERN_DENY = "80x2/400"                            # 契约 3 §6.1 / D-01
 LOCK_MS = 3000
+
+# 防尾随窗口（A/16 §D4-03：窗口 T 取 @L 实参、初值 3000 ms；调参不改契约）
+TAIL_WINDOW_MS  = 3000
+TAIL_MIN_PASSES = 2      # 窗口内 @C 人次增量 ≥2 → TAILGATE
 
 HB_SERIAL = 10       # 往 UNO 发 @Q 的周期（链路存活探测，契约 1 §5）
 HB_TIMEOUT = 35      # 这么久没回执 → 判串口链路死（契约 1 §5）
@@ -436,6 +440,53 @@ def parse_cards(s):
     return set(x.strip().upper() for x in (s or "").split(",") if x.strip())
 
 
+class TailGuard(object):
+    """防尾随窗口判定（A/16 §D4-03，规则钉在 bridge）。
+
+    规则：一次开锁（@L,ms 且 ms>0）后 T 毫秒内，若 @C 人次增量 ≥2 → 判尾随。
+    T 取 @L 的实参（不是常量），TAIL_WINDOW_MS 只是默认；≥2 是初值，实验三后调参。
+
+    只做判定、不发蜂鸣：拒绝音由固件负责（契约 1），这里只产生一条事件。
+    """
+
+    def __init__(self, window_ms=TAIL_WINDOW_MS, min_passes=TAIL_MIN_PASSES):
+        self.window_ms = window_ms
+        self.min_passes = min_passes
+        self.until = 0.0
+        self.base = None      # 开锁瞬间的 @C 累计值
+        self.uid = None
+        self.fired = 0        # 累计触发次数（诊断用）
+
+    def on_lock(self, now, uid, base_passes, lock_ms=None):
+        """成功开锁时调用。base_passes 为当前已收到的最新 @C 值（未知则 None）。"""
+        t = self.window_ms if lock_ms is None else int(lock_ms)
+        if t <= 0:
+            return
+        self.until = now + t / 1000.0
+        self.base = base_passes
+        self.uid = uid
+
+    def on_count(self, now, passes):
+        """收到 @C 时调用；应触发则返回 delta（int），否则 None。触发后窗口关闭。"""
+        if not self.until or now > self.until:
+            return None
+        if self.base is None:
+            # 开锁时还没有 @C 基线：以本次为基线，窗口继续（避免误报）
+            self.base = passes
+            return None
+        delta = passes - self.base
+        if delta < 0:
+            # 计数被清零（节点重启）：重置基线，不判
+            self.base = passes
+            return None
+        if delta >= self.min_passes:
+            self.until = 0.0      # 一个窗口只报一次
+            self.base = None
+            self.fired += 1
+            return delta
+        return None
+
+
 def main(argv=None):
     args = parse_args(argv)
 
@@ -485,6 +536,8 @@ def main(argv=None):
                     "link": "boot", "dropped": 0, "failed": 0})
 
     last_rx = time.time()
+    guard = TailGuard()          # 防尾随窗口判定
+    last_passes = None           # 最近一次 @C 累计值（开锁时作基线）
     last_hb_serial = 0.0
     last_hb_json = last_rx          # boot 已发过一条，别在下一轮立刻再发一条 ok
     serial_dead = False
@@ -547,12 +600,31 @@ def main(argv=None):
         if ev["type"] == "rfid":
             ev["ok"] = ev["uid"] in cards
             log("[RFID] %s %s" % (ev["uid"], "ALLOW" if ev["ok"] else "DENY"))
-            send(ser, "@L,%d" % (LOCK_MS if ev["ok"] else 0))
+            lock_ms = LOCK_MS if ev["ok"] else 0
+            send(ser, "@L,%d" % lock_ms)
             if not ev["ok"]:
                 ev["buzzer_level"] = "deny"
                 ev["pattern_ms"] = PATTERN_DENY
+            else:
+                # 开锁成功 → 开窗口；基线取最近一次 @C（未知时为 None，由 TailGuard 兜）
+                guard.on_lock(now, ev["uid"], last_passes, lock_ms)
+
+        elif ev["type"] == "count":
+            last_passes = ev["passes"]
 
         poster.enqueue(ev)
+
+        # 防尾随（A/16 §D4-03）：窗口内 @C 人次增量 ≥2 → 追加一条 tailgate 事件
+        if ev["type"] == "count":
+            delta = guard.on_count(now, ev["passes"])
+            if delta is not None:
+                log("[TAILGATE] 窗口 %.0f ms 内 +%d 人次（开锁卡 %s）"
+                    % (guard.window_ms, delta, guard.uid))
+                poster.enqueue({"type": "tailgate", "node": node, "ts": parser.ts(),
+                                "window_ms": guard.window_ms,
+                                "passes_delta": delta,
+                                "uid": guard.uid,
+                                "passes": ev["passes"]})
 
 
 def send(ser, s):
@@ -564,3 +636,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         log("\n[bye] 收到 Ctrl+C（队列/发送计数见上一条 heartbeat）")
+
+
+
+
+

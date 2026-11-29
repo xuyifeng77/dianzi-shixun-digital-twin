@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """B/tests —— duo_bridge v1.5.1 / capture_beta 的离线自测（不需要 UNO、不需要看板）
 
@@ -214,5 +214,44 @@ class TestHttp(unittest.TestCase):
         self.assertEqual(p.snapshot()["link"], "ok")
 
 
+class TestTailGuard(unittest.TestCase):
+    """防尾随窗口（A/16 §D4-03）：开锁后 T ms 内 @C 增量 >=2 -> TAILGATE。"""
+
+    def test_fires_on_two_passes(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5)
+        self.assertEqual(g.on_count(1.0, 7), 2)
+
+    def test_single_pass_no_fire(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5)
+        self.assertIsNone(g.on_count(0.5, 6))
+
+    def test_window_expired(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5)
+        self.assertIsNone(g.on_count(10.0, 9))
+
+    def test_fire_once_per_window(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5)
+        self.assertEqual(g.on_count(0.5, 7), 2)
+        self.assertIsNone(g.on_count(1.0, 9))
+
+    def test_counter_reset_no_fire(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 50)
+        self.assertIsNone(g.on_count(0.5, 1))
+
+    def test_no_baseline(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", None)
+        self.assertIsNone(g.on_count(0.5, 3))      # 首帧当基线
+        self.assertEqual(g.on_count(0.8, 5), 2)
+
+    def test_window_from_lock_arg(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5, lock_ms=5000)
+        self.assertEqual(g.on_count(4.0, 7), 2)
+
+    def test_denied_lock_opens_no_window(self):
+        g = db.TailGuard(); g.on_lock(0.0, "A1B2C3D4", 5, lock_ms=0)
+        self.assertIsNone(g.on_count(0.5, 9))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
