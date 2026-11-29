@@ -1,4 +1,4 @@
-# 交接卡 · B（视觉节点）
+﻿# 交接卡 · B（视觉节点）
 
 > 规则：`共享/07 §九`——每人一页、300 字以内，四项内容。备份人 **D**。
 
@@ -24,7 +24,7 @@
 
 ```sh
 # 看两块板在不在
-powershell -File D:\DSHworkspace\01-电子实训B岗\B岗-上手指导\code\find_boards.ps1
+powershell -File .\B\tools\find_boards.ps1      # 仓库根目录下执行
 
 # β 采集（A 板，注意 DASH_URL 每次按实际 PC IP 改）
 cd /root && DASH_URL=http://<PC_IP>:8000/ingest python3 capture_beta.py 2>&1 | tee /root/beta.log
@@ -59,3 +59,4 @@ python tools\rtt_pc.py COM11 20 --raw
 - **要 UNO**：T2 host 枚举、T5a 时延、D5 的物理口自测（`17-待交清单` B-4/B-5/B-11）。代码侧已用 com0com 验完，只差真口。
 - **要 D 的看板 IP**：`SERVER` 现写 `192.168.5.20`，需 D 回填实测值（B-3）。默认值已改到 `.20`，D 实测不同再改一处常量。
 - ~~要 A/D 定 node 值域~~ ✅ 11-28 已统一为 `milky-a…milky-d`（A/19）：主值 `milky-*`，旧 `nodeA…nodeD` 只归一 + WARN。
+
