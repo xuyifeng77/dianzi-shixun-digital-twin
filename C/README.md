@@ -27,6 +27,8 @@
 | [`测试/run_test.ps1`](测试/run_test.ps1) / [`测试/duo_sim.ps1`](测试/duo_sim.ps1) | 一键编译运行 / Duo 侧模拟发帧 | 现行 |
 | `测试/stubs/` | 11 个 Arduino 库桩头（`Arduino.h`、`DHT.h`、`MFRC522.h`、`Servo.h`、`Wire.h` 等），无硬件也能编 | 11-26 |
 | [`buzzer_check/buzzer_check.ino`](buzzer_check/buzzer_check.ino) | 蜂鸣器有源/无源判定 + 节奏演示（对应 [`../A/13-决策记录`](../A/13-决策记录-有源蜂鸣器与A板IP.md)） | 新建可用 |
+| [`rfid_check/rfid_check.ino`](rfid_check/rfid_check.ino) | RC522 连通性诊断：读 `VersionReg`（`0x91/0x92` = 模块在线，`0x00/0xFF` = SPI 没通），没通时按 5 条顺序查线 | 2026-11-30 新建 |
+| [`spi_loopback/spi_loopback.ino`](spi_loopback/spi_loopback.ino) | UNO 侧 SPI 环回自检（拔掉 RC522、D11↔D12 短接，发 `0x5A` 收回 `0x5A`）：区分"板/线"与"模块" | 2026-11-30 新建 |
 | [`项目说明书.md`](项目说明书.md) | 单节点精简版项目档案（被验收的那一版） | 现行 |
 | [`可行性验证报告.md`](可行性验证报告.md) | 可行性验证 + 5 类固件缺陷修复 + 上机复验清单（**复验项全部待硬件**） | 现行 |
 | [`README-接线与排障.md`](README-接线与排障.md) | 接线表 + 17 条排障 | 现行，随 v1.2 增补 |
@@ -44,6 +46,7 @@
 2. **有 UNO 时**：Arduino IDE 打开 [`UNO_Node/UNO_Node.ino`](UNO_Node/UNO_Node.ino)，编译一次，记 Flash/SRAM 占用（SRAM > 70% 要警惕）；串口监视器确认出 `@E,...`，先确认串口名是 `COMx` 还是 `/dev/ttyACM0`。
 3. 按 [`10-C岗-硬件执行层.md`](10-C岗-硬件执行层.md) §四的引脚表核对实物跳线，把不一致项写进接线表；随后做 5 项标定并回填 [`标定记录.md`](标定记录.md)。
 4. 命令行编译：`arduino-cli compile --fqbn arduino:avr:uno ".\C\UNO_Node"`（在仓库根目录执行，需先装 AVR core）。
+5. **RC522 刷不出卡时**（两个自检都是独立 sketch，不烧进 `UNO_Node`）：先跑 [`rfid_check`](rfid_check/rfid_check.ino) 看 `VersionReg`；若打 `0x00/0xFF`，拔掉 RC522、用一根杜邦线短接 D11 与 D12，再跑 [`spi_loopback`](spi_loopback/spi_loopback.ino)——环回 OK 说明 UNO 和线没问题、故障在模块；环回失败先换线、再换板。
 
 ## 四、接口契约（我出、别人用）
 
@@ -61,3 +64,4 @@
 - 交接卡：`handoff/C.md`（接线表、烧录命令、库清单）——**尚未交**。
 
 > README 更新：2026-11-30（补 `测试/` 18 项回归、组装教程订正、电路图 D8、契约签字现状；硬件相关项统一标"未到/未测"）。
+> README 更新：2026-12-01（登记 `rfid_check/`、`spi_loopback/` 两个自检小程序，§三 加第 5 步排障顺序；其余状态未变）。

@@ -110,6 +110,8 @@
 | [`C/LED方案决策.md`](C/LED方案决策.md) | 7 色 LED"单脚 PWM 表达三级"的判定与替代方案 | 叙事已拍板（只表有/无告警，见 `A/16`）；硬件按 B 方案落、尚未实测 |
 | [`C/标定记录.md`](C/标定记录.md) | 5 项标定现场记录表（MQ-2/光电/干簧管/DS18B20/触摸） | 表已建；**硬件未到，5 项均未测** |
 | [`C/buzzer_check/buzzer_check.ino`](C/buzzer_check/buzzer_check.ino) | 蜂鸣器有源/无源判定 + 节奏演示小工具 | 2026-11-23 新建 |
+| [`C/rfid_check/rfid_check.ino`](C/rfid_check/rfid_check.ino) | RC522 连通性诊断：读 `VersionReg` 判"模块在线 / SPI 没通"，附 5 条查线顺序 | 2026-11-30 新建 |
+| [`C/spi_loopback/spi_loopback.ino`](C/spi_loopback/spi_loopback.ino) | UNO 的 SPI 环回自检（D11↔D12 短接、拔掉 RC522）：区分 UNO/杜邦线故障与 RC522 模块故障 | 2026-11-30 新建 |
 
 ### D · 数据与实验
 
@@ -258,3 +260,4 @@
 | 2026-11-29（B 岗·v1.5.2） | **TailGuard 防尾随窗口判定落地**：`duo_bridge_v1_5.py` 升 **v1.5.2**（`TAIL_WINDOW_MS=3000`、`TAIL_MIN_PASSES=2`，`TailGuard` 类 + `tailgate` 帧），单测扩到 **29 项全过**；`B/契约4-...v1.1-定稿待签.md` 加 §九 `tailgate` 增补（**提案，未批**——11-30 已裁不升版，见 [`A/24`](A/24-决策记录-tailgate与exp1口径-2026-11-30.md)） |
 | 2026-11-30 | **四岗 + 根 README 全量刷新**：A/B/C/D 四份 README 按 11-29/30 交付重写（桥接 v1.5.2 / exp1 四组 + F1 / clean.py / 契约 4 冻结 / C 硬件未到挂起项），提交 `4c86c38`、`d5893de`；根 README 同步纠正 UNO 454 行、桥接 v1.5.2（643 行、29 项）、`stubs/` 11 个、`clean.py` 已写、exp1 已有数据、报告 1–3 章与第 5 章已出等过期表述 |
 | 2026-11-30（A 岗清欠） | **`A/24` 裁定**：`tailgate` 不升契约 4 v1.1（7 类冻到 12-04、B 上报默认关）；exp1 报告数取 D 的 **2,081,240 / 856 B/s**；`node` 列退回 `by_node.csv`；`tx_bytes` 等 B 补 18 个；F1 图注改"两节点合计"；无 UNO 降级口径。`A/17` 加状态注、`A/23` 升 v0.2、F6 改 **9 签 5 空**、`共享/17 §七` 列 20 项剩余欠账 |
+| 2026-12-01 | **C 岗两次误删提交回滚**：C（Li Xiang）11-30 20:48 / 21:26 从岗位剪裁副本提交（`a68ceef`、`9822515`），把自己副本里没有的 **128 个文件记成删除**、**26 份文档退回 11-28 前的旧文本**（A/16–A/24、`A/23` 报告 1–3 章、`D/app.py` 与 `D/data`、`B/evidence/` 全量、`handoff/B.md`、`handoff/D.md`、`共享/17`、`共享/18`、中期检查 PPT 等）。本仓以 ours 合并落 `d9109b7`：树保持完整，仅并入 `C/spi_loopback/spi_loopback.ino` 一个新增文件，`origin/main` 已同步回完整树。C 的两个自检小程序补登进 `C/README` 与本表；"先 pull、只 add 本岗路径"写入 [`共享/契约冻结与签字规则`](共享/契约冻结与签字规则.md) §八 |
