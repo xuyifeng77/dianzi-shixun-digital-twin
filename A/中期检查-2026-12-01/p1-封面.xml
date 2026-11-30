@@ -1,0 +1,91 @@
+<slide id="pXX">
+  <style>
+    <fill id="fXX">
+      <fillColor color="rgba(255, 255, 255, 1)"/>
+    </fill>
+  </style>
+  <data>
+    <shape width="560" height="28" topLeftX="64" topLeftY="86" type="text" id="bcI">
+      <content fontSize="14" fontFamily="Microsoft YaHei" color="rgba(180, 120, 45, 1)" bold="true">
+        <p>电子训练与创新制作 · 中期检查</p>
+      </content>
+    </shape>
+    <shape width="620" height="80" topLeftX="64" topLeftY="116" type="text" id="bcm">
+      <content textType="title" fontSize="54" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" bold="true" lineSpacing="multiple:1.0">
+        <p>四目边缘</p>
+      </content>
+    </shape>
+    <shape width="620" height="48" topLeftX="64" topLeftY="198" type="text">
+      <content textType="body" fontSize="32" fontFamily="Microsoft YaHei" color="rgba(74, 90, 110, 1)">
+        <p>实验室数字孪生</p>
+      </content>
+    </shape>
+    <shape width="620" height="96" topLeftX="64" topLeftY="286" type="text" id="bcS">
+      <content fontSize="18" fontFamily="Microsoft YaHei" color="rgba(31, 34, 38, 1)" lineSpacing="multiple:1.45">
+        <p>用 2 块 RISC-V 板卡 + 1 块 UNO，</p>
+        <p>把实验室的“看得见”做成“管得住”。</p>
+        <p><span color="rgba(99, 106, 113, 1)" fontSize="16">边缘推理只传结论；本地判级不依赖网络。</span></p>
+      </content>
+    </shape>
+    <shape width="560" height="60" topLeftX="64" topLeftY="408" type="text" id="bcc">
+      <content fontSize="14" fontFamily="Microsoft YaHei" color="rgba(99, 106, 113, 1)" lineSpacing="multiple:1.6">
+        <p>汇报人：A（架构与协议）　｜　团队：A / B / C / D 四岗</p>
+        <p>2026-12-01　｜　电子训练与创新制作（实训）</p>
+      </content>
+    </shape>
+    <shape width="196" height="48" topLeftX="700" topLeftY="130" presetHandlers="0" type="rect" id="bcy">
+      <fill>
+        <fillColor color="rgba(236, 241, 246, 1)"/>
+      </fill>
+      <content paddingLeft="14" fontSize="14" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" textAlign="left">
+        <p>L5 展示 · 看板图表</p>
+      </content>
+    </shape>
+    <shape width="196" height="48" topLeftX="700" topLeftY="188" presetHandlers="0" type="rect" id="bcX">
+      <fill>
+        <fillColor color="rgba(180, 120, 45, 0.12)"/>
+      </fill>
+      <border color="rgba(180, 120, 45, 1)" width="1"/>
+      <content paddingLeft="14" fontSize="14" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" textAlign="left">
+        <p>L4 决策 · 判级门禁</p>
+      </content>
+    </shape>
+    <shape width="196" height="48" topLeftX="700" topLeftY="246" presetHandlers="0" type="rect" id="bcQ">
+      <fill>
+        <fillColor color="rgba(236, 241, 246, 1)"/>
+      </fill>
+      <content paddingLeft="14" fontSize="14" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" textAlign="left">
+        <p>L3 协调 · 归一落盘</p>
+      </content>
+    </shape>
+    <shape width="196" height="48" topLeftX="700" topLeftY="304" presetHandlers="0" type="rect" id="bcY">
+      <fill>
+        <fillColor color="rgba(236, 241, 246, 1)"/>
+      </fill>
+      <content paddingLeft="14" fontSize="14" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" textAlign="left">
+        <p>L2 桥接 · 帧转 JSON</p>
+      </content>
+    </shape>
+    <shape width="196" height="48" topLeftX="700" topLeftY="362" presetHandlers="0" type="rect" id="bcl">
+      <fill>
+        <fillColor color="rgba(236, 241, 246, 1)"/>
+      </fill>
+      <content paddingLeft="14" fontSize="14" fontFamily="Microsoft YaHei" color="rgba(22, 40, 60, 1)" textAlign="left">
+        <p>L1 感知 · 17 GPIO</p>
+      </content>
+    </shape>
+    <shape width="24" height="16" topLeftX="64" topLeftY="508" type="text" id="bcB">
+      <content textType="caption" fontSize="10" fontFamily="Microsoft YaHei" color="rgba(99, 106, 113, 1)" textAlign="left">
+        <p>01</p>
+      </content>
+    </shape>
+  </data>
+  <note id="bcj">
+    <content>
+      <p>各位老师好，我们做的是“四目边缘”实验室数字孪生，今天是中期检查。</p>
+      <p>系统按职责分五层：UNO 负责感知和本地判级，Duo 负责桥接和边缘推理，PC 负责协调与看板。</p>
+      <p>右边这五层不是设备清单，而是把“看不见、联不动、说不清”三个问题拆开后的职责边界。</p>
+      <p>接下来我按“为什么做、做到哪、代价多少、还差什么”四页汇报。</p>
+    </content>
+  </note>
+</slide>
