@@ -150,6 +150,7 @@ class Node:
         self.hb_dropped = 0                  # bridge 上报队列丢弃帧数
         self.hb_failed = 0                   # bridge POST 失败次数
         self.pattern_warn = 0                # 上报 pattern_ms 与契约不一致的次数
+        self.infer = None                    # 契约 4 §2 第 7 类 infer：只暂存，不落事件表
 
     def seen(self, ts):
         if self.first_seen is None:
@@ -388,6 +389,14 @@ class Store:
                     self.emit(ts, n, "CARD", "deny", DENY_LEVEL[0], DENY_LEVEL[2],
                               "uid=%s" % uid)
                 return {"ok": True, "type": "rfid", "node": n.name, "ok": bool(ok)}
+
+            if typ == "infer":
+                # 契约 4 §2 第 7 类：β 边缘推理结果，**只暂存内存、不落事件表**
+                # （capture_beta.py 在板上直接 POST，不经 bridge）。
+                n.seen(ts)
+                n.infer = {"count": num(body.get("count")), "age_s": num(body.get("age_s")),
+                           "ts": ts}
+                return {"ok": True, "type": "infer", "node": n.name, "stored": True}
 
             if typ in ("link", "metric"):
                 n.seen(ts)
