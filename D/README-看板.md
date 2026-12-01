@@ -204,13 +204,13 @@ stderr:[warn] alias nodeA -> milky-a（落盘用 milky-*，桥接侧 NODE 应改
 
 ```powershell
 # 方式一：命令行登记（推荐，改完即生效）
-python app.py --data data --port 8000 --camera CAM-01=http://192.168.137.83:8080/cam1
+python app.py --data data --port 8000 --camera CAM-01=http://192.168.5.9:8080/cam1
 
 # 方式二：写进 D/cameras.json（可重复启动）
-{ "CAM-01": "http://192.168.137.83:8080/cam1" }
+{ "CAM-01": "http://192.168.5.9:8080/cam1" }
 
 # 方式三：环境变量
-$env:CAM_01_URL = "rtsp://192.168.137.83:8554/cam1"
+$env:CAM_01_URL = "rtsp://192.168.5.9:8554/cam1"
 ```
 
 支持三种源，ffmpeg 都能吃：`rtsp://`、`http://…`（MJPEG 流）、`http://…jpg`（单图，会按帧率重取）。
@@ -224,9 +224,6 @@ $env:CAM_01_URL = "rtsp://192.168.137.83:8554/cam1"
 - `/api/cameras` 会多返回 `url` / `stream` / `clients` / `ffmpeg` 四个字段，`ffmpeg=false` 说明本机没找到 ffmpeg。
 
 ### 9.3 资源与并发
-
-> 地址以**实验室实际链路**为准：ICS 时 PC 是 `192.168.137.1`、板子是 `192.168.137.x`（DHCP 分配），
-> 不是契约 5 的 `192.168.5.9`——`.9` 只在“板子+PC 都接 192.168.5.0/24 交换机”时才成立。
 
 - **同一个通道只有一个 ffmpeg 进程**，多个浏览器窗口共享，不会把板子的会话打满；
 - 没人看时自动退出（省板子 CPU）；`STREAM_FPS=8`、`STREAM_WIDTH=960`，要清楚点改 `app.py` 顶部这两个常量；
@@ -242,7 +239,7 @@ ffmpeg -f v4l2 -i /dev/video0 -vf fps=8,scale=640:-2 -q:v 6 \
        -f mpjpeg -listen 1 http://0.0.0.0:8080/cam1
 
 # B. 板子已经有 RTSP（如 rtsp-simple-server / 厂商 SDK）
-#    不用改，直接 --camera CAM-01=rtsp://192.168.137.83:8554/cam1
+#    不用改，直接 --camera CAM-01=rtsp://192.168.5.9:8554/cam1
 ```
 
 > 板子只在**有人看的时候**才被拉流：先开看板，再开 ffmpeg 那条命令即可（`-listen 1` 是阻塞等待连接）。

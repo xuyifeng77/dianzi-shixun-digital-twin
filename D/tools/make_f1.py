@@ -46,7 +46,8 @@ def main():
     ax.set_xticklabels(labels, fontsize=12)
     ax.set_ylabel("上行带宽（B/s，对数轴）", fontsize=12)
     ax.set_xlabel("架构 × 节点数", fontsize=12)
-    ax.set_title("图 1 · 单节点上行带宽：α（视频出节点） vs β（只发人数结论）", fontsize=13, pad=30)
+    ax.set_title("图 1 · 上行带宽（N=2 为两节点合计）：α（视频出节点） vs β（只发人数结论）",
+                 fontsize=13, pad=30)
     ax.grid(axis="y", which="both", ls=":", lw=0.7, color="#bbbbbb", alpha=0.8)
     ax.set_axisbelow(True)
 
