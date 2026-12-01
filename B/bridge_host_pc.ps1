@@ -1,219 +1,117 @@
-﻿# bridge_host_pc.ps1 -- ① 路线：PC 侧串口宿主（纯 PowerShell，不依赖 Python）
+﻿# bridge_host_pc.ps1 —— ① 路线（UNO 插 PC）串口宿主启动器
 #
-# 链路：UNO ──USB(COM6)──> 本脚本 ──HTTP──> 看板/N0 /ingest
+# 契约 5 §二 / A-20 ① 定案：UNO 插 PC 的 USB 口，PC 侧跑 duo_bridge_v1_5.py，
+# 由 PC 把契约 1 的串口帧投影成契约 4 的 JSON POST 到看板 .20:8000/ingest。
 #
-# 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\bridge_host_pc.ps1 -Com COM6 -Url http://127.0.0.1:8000/ingest -Node milky-a
-#   powershell ... -File .\bridge_host_pc.ps1 -ListCom
+# 本文件只是个启动器：参数校验 + 找 python + 转发给 duo_bridge_v1_5.py。
+# 协议实现、node 白名单、队列/重试全在 py 里（一处实现，Duo 和 PC 共用）。
 #
-# 帧协议（契约 1，ASCII 行帧）：
-#   收 @E,t,h,smoke,flame,light[,sound[,rst]]  -> env
-#   收 @A,<lv>,<src>                          -> alarm  (args:[lv,src])
-#   收 @C,<passes>                            -> count
-#   收 @D,<open>                              -> door
-#   收 @R,<UID>                               -> rfid（白名单判定，回 @L,<ms>）
-#   每 10 s 发 @Q；35 s 无任何回执 -> [LINK] DEAD（只打印，不退出）
+# 用法（在 B\ 目录下，或任意目录用 -File 指全路径）：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\bridge_host_pc.ps1 -Com COM11 -Node milky-a
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\bridge_host_pc.ps1 -ListCom
+#   .\bridge_host_pc.ps1 -Com COM11 -Node milky-b -Url http://192.168.5.20:8000/ingest
 #
-# 契约 4 口径：env 数值化（nan/inf/空 -> null）；count:null 表示"上电以来从未检测到人"（本脚本不产生）
+# 注意：本机若没装 pyserial，py 会提示 `python -m pip install pyserial`。
 
+[CmdletBinding()]
 param(
-    [string]$Com   = "COM6",
-    [int]$Baud     = 115200,
-    [string]$Url   = "http://127.0.0.1:8000/ingest",
+    [string]$Com   = "",                                # 例 COM11；留空交给 py 自动探测
+    [int]   $Baud  = 115200,
+    [string]$Url   = "http://192.168.5.20:8000/ingest",
     [string]$Node  = "milky-a",
     [string]$Cards = "A1B2C3D4",
-    [int]$LockMs   = 3000,
-    [int]$HbSec    = 10,
-    [int]$DeadSec  = 35,
-    [switch]$ListCom
+    [switch]$ListCom,
+    [string]$Python = ""                                # 指定解释器；留空自动找
 )
 
+$ErrorActionPreference = "Stop"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$py   = Join-Path $here "duo_bridge_v1_5.py"
+
+function Write-Head($s) { Write-Host ""; Write-Host "== $s" -ForegroundColor Cyan }
+
+# ---------------------------------------------------------------- 列串口
+
 if ($ListCom) {
-    [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
+    Write-Head "串口列表"
+    $names = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
+    if (-not $names) {
+        Write-Host "  没枚举到任何 COM 口。" -ForegroundColor Yellow
+        Write-Host "  → UNO 是否用**数据线**(非充电线)插在 PC 上？"
+        Write-Host "  → 设备管理器 → 端口(COM 和 LPT) 里有没有 CH340？没驱动先装 CH341SER。"
+        exit 2
+    }
+    foreach ($n in $names) {
+        $desc = ""
+        try {
+            $d = Get-CimInstance Win32_PnPEntity |
+                 Where-Object { $_.Name -match [regex]::Escape($n) } |
+                 Select-Object -First 1
+            if ($d) { $desc = $d.Name }
+        } catch { }
+        Write-Host ("  {0,-8} {1}" -f $n, $desc)
+    }
+    Write-Host ""
+    Write-Host "挑 CH340/Arduino 那一行，然后：" -ForegroundColor Gray
+    Write-Host "  .\bridge_host_pc.ps1 -Com COM11 -Node milky-a" -ForegroundColor Gray
     exit 0
 }
 
-# ---- node 归一（与 v1.5 同规则）----
-$canon = @("milky-a","milky-b","milky-c","milky-d")
-$alias = @{ "nodea"="milky-a"; "nodeb"="milky-b"; "nodec"="milky-c"; "noded"="milky-d" }
-$n = $Node.Trim().ToLower()
-if ($canon -contains $n) { $Node = $n }
-elseif ($alias.ContainsKey($n)) { Write-Host ("[WARN] NODE={0} 是旧别名，归一为 {1}" -f $Node, $alias[$n]) -ForegroundColor Yellow; $Node = $alias[$n] }
-else { Write-Host ("NODE='{0}' 不在白名单 {1}，退出" -f $Node, ($canon -join "/")) -ForegroundColor Red; exit 2 }
+# ---------------------------------------------------------------- 前置检查
 
-$cardSet = @{}
-foreach ($c in $Cards.Split(",")) { if ($c.Trim()) { $cardSet[$c.Trim().ToUpper()] = $true } }
+Write-Head "环境"
+Write-Host "  script : $here"
+Write-Host "  host   : $env:COMPUTERNAME  ($([System.Environment]::OSVersion.VersionString))"
 
-$logFile = Join-Path (Split-Path -Parent $PSScriptRoot) ("bridge_pc_{0:yyyyMMdd_HHmmss}.log" -f (Get-Date))
-function Log([string]$s) {
-    $line = "{0}  {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $s
-    Write-Host $line
-    try { Add-Content -Path $logFile -Value $line -Encoding UTF8 } catch { }
+if (-not (Test-Path $py)) {
+    Write-Host "  找不到 duo_bridge_v1_5.py（应和本脚本同目录）：$py" -ForegroundColor Red
+    exit 3
 }
 
-function ToNum($s, [switch]$Float) {
-    if ($null -eq $s) { return $null }
-    $t = "$s".Trim()
-    if ($t -eq "" -or $t -match '^(?i)(nan|na|null|-|\+?inf|-inf)$') { return $null }
-    $d = 0.0
-    if (-not [double]::TryParse($t, [ref]$d)) { return $null }
-    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return $null }
-    if ($Float) { return [math]::Round($d, 1) }
-    return [int][math]::Round($d)
-}
-
-function Ts { return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
-
-$stats = @{ posted = 0; failed = 0 }
-function PostJson($obj) {
-    $body = $obj | ConvertTo-Json -Compress -Depth 4
-    try {
-        Invoke-RestMethod -Uri $Url -Method Post -Body $body -ContentType "application/json" -TimeoutSec 2 | Out-Null
-        $stats.posted++
-        return $true
-    } catch {
-        $stats.failed++
-        Log ("[post] " + $_.Exception.Message)
-        return $false
+# 找 python：先 -Python，再 PATH 里的 python/py -3
+if (-not $Python) {
+    foreach ($cand in @("python", "py")) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) { $Python = $cmd.Source; break }
     }
 }
+if (-not $Python) {
+    Write-Host "  没找到 python。装 3.x 后重试，或用 -Python C:\...\python.exe 指定。" -ForegroundColor Red
+    exit 3
+}
+Write-Host "  python : $Python"
 
-# ---- 打开串口 ----
-Write-Host "== 环境 ==" -ForegroundColor Cyan
-Write-Host ("  host : {0}" -f $env:COMPUTERNAME)
-Write-Host ("  com  : {0} @ {1} 8N1" -f $Com, $Baud)
-Write-Host ("  url  : {0}" -f $Url)
-Write-Host ("  node : {0}" -f $Node)
-Write-Host ("  log  : {0}" -f $logFile)
+# COM 口存在性先验（省得 py 里报一长串）
+if ($Com) {
+    $have = [System.IO.Ports.SerialPort]::GetPortNames()
+    if ($have -notcontains $Com.ToUpper()) {
+        Write-Host "  $Com 当前不存在。现有哪些：" -ForegroundColor Yellow
+        if ($have) { $have | ForEach-Object { Write-Host "    $_" } }
+        else { Write-Host "    （一个都没有 —— 先 -ListCom 排查）" }
+        Write-Host "  仍然要试就加 -Com $Com 但需端口出现；否则换口。" -ForegroundColor Gray
+        exit 4
+    }
+    Write-Host "  com    : $Com @ $Baud"
+} else {
+    Write-Host "  com    : 自动探测（py 侧优先 CH340/Arduino）"
+}
+
+# 防止两个宿主抢同一个口（Windows 上第二个会 open 失败，日志很难看）
+$running = Get-CimInstance Win32_Process -Filter "Name like '%python%'" -ErrorAction SilentlyContinue |
+           Where-Object { $_.CommandLine -and $_.CommandLine -match "duo_bridge_v1_5" }
+if ($running) {
+    Write-Host "  已有一个 duo_bridge_v1_5 在跑（PID $($running.ProcessId -join ',')）。" -ForegroundColor Yellow
+    Write-Host "  串口是独占的，先停掉它再启动（或换一个口）。" -ForegroundColor Yellow
+    exit 5
+}
+
+Write-Head "启动"
+$argv = @($py, "--baud", "$Baud", "--url", $Url, "--node", $Node, "--cards", $Cards)
+if ($Com) { $argv += @("--port", $Com.ToUpper()) }
+
+Write-Host ("  " + $Python + " " + ($argv -join " ")) -ForegroundColor Gray
+Write-Host "  Ctrl+C 退出。" -ForegroundColor Gray
 Write-Host ""
 
-$sp = New-Object System.IO.Ports.SerialPort $Com, $Baud, "None", 8, "One"
-$sp.ReadTimeout = 300
-$sp.NewLine = "`n"
-try { $sp.Open() } catch {
-    Write-Host ("[FAIL] 打不开 {0}：{1}" -f $Com, $_.Exception.Message) -ForegroundColor Red
-    exit 1
-}
-Write-Host "[OK] 串口已打开，Ctrl+C 退出" -ForegroundColor Green
-Start-Sleep -Milliseconds 2000
-try { $sp.DiscardInBuffer() } catch { }
-try { $sp.WriteLine("@M,0") ; $sp.WriteLine("@Q") } catch { }
-
-# ---- 主循环 ----
-$lastRx = Get-Date
-$lastHb = Get-Date
-$dead = $false
-$lastPasses = $null
-$needReopen = $false
-
-function Reopen-Serial {
-    param($port)
-    try { $port.Close() } catch { }
-    Start-Sleep -Milliseconds 600
-    for ($i = 1; $i -le 3; $i++) {
-        try {
-            $port.Open()
-            try { $port.DiscardInBuffer() } catch { }
-            Start-Sleep -Milliseconds 1200          # 等 UNO 复位
-            try { $port.WriteLine("@M,0"); $port.WriteLine("@Q") } catch { }
-            return $true
-        } catch {
-            Start-Sleep -Milliseconds 800
-        }
-    }
-    return $false
-}
-
-try {
-    while ($true) {
-        $now = Get-Date
-
-        # 串口掉过 -> 尝试重连（拔插 UNO 后必须重新 Open，句柄已失效）
-        if ($needReopen) {
-            Log "[serial] 尝试重连 $Com ..."
-            if (Reopen-Serial $sp) {
-                $needReopen = $false
-                $lastRx = Get-Date
-                Log "[serial] 重连成功"
-            } else {
-                Log "[serial] 重连失败，3 秒后再试"
-                Start-Sleep -Seconds 3
-                continue
-            }
-        }
-
-        # 心跳（10 s）：先判死，再发 @Q
-        if (($now - $lastHb).TotalSeconds -ge $HbSec) {
-            $lastHb = $now
-            if (($now - $lastRx).TotalSeconds -gt $DeadSec -and -not $dead) {
-                Log ("[LINK] DEAD  ({0:N0}s 无回执)" -f ($now - $lastRx).TotalSeconds)
-                $dead = $true
-            }
-            try { $sp.WriteLine("@Q") } catch { Log "[send] 写串口失败 -> 标记重连"; $needReopen = $true }
-            PostJson ([ordered]@{ type="heartbeat"; node=$Node; ts=(Ts)
-                                  link=$(if($dead){"dead"}else{"ok"})
-                                  posted=$stats.posted; failed=$stats.failed }) | Out-Null
-        }
-
-        # 读一行
-        $raw = $null
-        try { $raw = $sp.ReadLine() } catch [System.TimeoutException] { }
-        catch { $needReopen = $true; Start-Sleep -Milliseconds 300 }
-        if (-not $raw) { continue }
-        $raw = $raw.Trim()
-        if (-not $raw -or -not $raw.StartsWith("@")) { continue }
-
-        $lastRx = Get-Date
-        if ($dead) { $dead = $false; Log "[LINK] OK 串口恢复" }
-        Log "[rx] $raw"
-
-        $f = $raw.Substring(1).Split(",")
-        $tag = $f[0]
-
-        switch ($tag) {
-            "E" {
-                if ($f.Count -ge 6) {
-                    $ev = [ordered]@{ type="env"; node=$Node; ts=(Ts)
-                        t=(ToNum $f[1] -Float); h=(ToNum $f[2] -Float)
-                        smoke=(ToNum $f[3]); flame=(ToNum $f[4]); light=(ToNum $f[5]) }
-                    if ($f.Count -ge 7) { $ev["sound"] = ToNum $f[6] }
-                    if ($f.Count -ge 8) { $ev["rst"]   = ToNum $f[7] }
-                    PostJson $ev | Out-Null
-                }
-            }
-            "A" {
-                $lv = 0; [int]::TryParse($f[1], [ref]$lv) | Out-Null
-                if ($lv -lt 0 -or $lv -gt 2) { $lv = 0 }
-                $src = "$($f[2])".Trim().ToUpper()
-                if (@("NONE","SMOKE","FLAME","TEMP") -notcontains $src) { $src = "NONE" }
-                PostJson ([ordered]@{ type="alarm"; node=$Node; ts=(Ts); args=@($lv,$src) }) | Out-Null
-            }
-            "C" {
-                $v = ToNum $f[1]
-                if ($null -ne $v) {
-                    $lastPasses = $v
-                    PostJson ([ordered]@{ type="count"; node=$Node; ts=(Ts); passes=$v }) | Out-Null
-                }
-            }
-            "D" {
-                $v = ToNum $f[1]
-                PostJson ([ordered]@{ type="door"; node=$Node; ts=(Ts); open=$v }) | Out-Null
-            }
-            "R" {
-                $uid = "$($f[1])".Trim().ToUpper()
-                $ok  = $cardSet.ContainsKey($uid)
-                Log ("[RFID] {0} {1}" -f $uid, $(if($ok){"ALLOW"}else{"DENY"}))
-                try { $sp.WriteLine($(if($ok){"@L,$LockMs"}else{"@L,0"})) } catch { Log "[send] @L 失败" }
-                $ev = [ordered]@{ type="rfid"; node=$Node; ts=(Ts); uid=$uid; ok=$ok }
-                if (-not $ok) { $ev["buzzer_level"]="deny"; $ev["pattern_ms"]="80x2/400" }
-                PostJson $ev | Out-Null
-            }
-            default { Log "[warn] 未知帧类型 '$tag'（忽略）" }
-        }
-    }
-}
-finally {
-    try { $sp.Close() } catch { }
-    Write-Host ""
-    Write-Host ("[bye] posted={0} failed={1}" -f $stats.posted, $stats.failed) -ForegroundColor Gray
-}
+& $Python @argv
+exit $LASTEXITCODE
