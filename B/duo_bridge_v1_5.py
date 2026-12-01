@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-duo_bridge v1.5.1 —— 契约 1 v1.1 串口帧 → 契约 4 v1.0 JSON，Duo / PC 同一份脚本
+duo_bridge v1.5.2 —— 契约 1 v1.1 串口帧 → 契约 4 v1.0 JSON，Duo / PC 同一份脚本
 
 =====================================================================
 版本谱系（交付/答辩要引用，别删）
@@ -14,7 +14,7 @@ duo_bridge v1.5.1 —— 契约 1 v1.1 串口帧 → 契约 4 v1.0 JSON，Duo / 
   v1.5  按 D 的《契约 4 三问答复 + 6 条》改 5 处：env 数值化、heartbeat 10 s、
         alarm 改 args:[lv,src]、@E 兼容 8 字段、node 白名单
 
-  v1.5.1（本文件，2026-11-28）—— B-10 三处 + B-8 PC 宿主 + 契约 4 §1 补齐：
+  v1.5.1（2026-11-28）—— B-10 三处 + B-8 PC 宿主 + 契约 4 §1 补齐：
     ① node 白名单**主值改 milky-a…milky-d**；4 个旧别名 nodeA…nodeD 仍接受，
        归一后打 `[warn] alias`（A/19 §3.1：旧脚本不断，但落盘/上报只写 milky-*）
     ② DASH_URL 默认值 = http://192.168.5.20:8000/ingest（契约 4 §1、§5-1）
@@ -24,6 +24,13 @@ duo_bridge v1.5.1 —— 契约 1 v1.1 串口帧 → 契约 4 v1.0 JSON，Duo / 
     ⑤ 契约 4 §1 补齐：队列上限 200（原 64）、POST 失败重试 3 次（0.2/0.5/1.0 s）、
        连续 3 帧失败置 link=dead 但继续按 10 s 心跳试探
     ⑥ alarm 只在 lv 变化时上报（契约 4 §3.2；原实现每帧都发）
+
+  v1.5.2（2026-11-29，本版）—— 防尾随窗口判定（A/16 §D4-03、D/实验三口径）：
+    ① 新增 TailGuard：开锁（@R ok=true 且下发 @L,ms）后 T=ms 内，@C 人次增量 ≥2 → 判尾随
+    ② 边界：拒绝开锁不建窗；计数回退（节点重启）重置基线不判；一窗最多报一次
+    ③ **tailgate 默认不上报**（TAILGATE_POST=False）：契约 4 v1.0 的 type 枚举 7 类已冻结、
+       不含 tailgate，看板会 4xx → 重试 + failed 计数被污染。只打 `[TAILGATE]` 日志。
+       待契约 4 升版或看板加分支后改 True。
 
 =====================================================================
 7 类帧谁发（契约 4 §3，别混）
@@ -79,6 +86,12 @@ LOCK_MS = 3000
 # 防尾随窗口（A/16 §D4-03：窗口 T 取 @L 实参、初值 3000 ms；调参不改契约）
 TAIL_WINDOW_MS  = 3000
 TAIL_MIN_PASSES = 2      # 窗口内 @C 人次增量 ≥2 → TAILGATE
+
+# 是否把 tailgate 上报给看板。
+# 契约 4 v1.0（A/17）的 type 枚举 7 类已冻结到 12-04，且未包含 tailgate；
+# 看板收到未知 type 会 4xx → 触发重试与 failed 计数，污染诊断数据。
+# 因此默认 False：**只打日志、不上报**；待契约 4 升版（或看板加分支）后改 True。
+TAILGATE_POST = False
 
 HB_SERIAL = 10       # 往 UNO 发 @Q 的周期（链路存活探测，契约 1 §5）
 HB_TIMEOUT = 35      # 这么久没回执 → 判串口链路死（契约 1 §5）
@@ -620,11 +633,14 @@ def main(argv=None):
             if delta is not None:
                 log("[TAILGATE] 窗口 %.0f ms 内 +%d 人次（开锁卡 %s）"
                     % (guard.window_ms, delta, guard.uid))
-                poster.enqueue({"type": "tailgate", "node": node, "ts": parser.ts(),
-                                "window_ms": guard.window_ms,
-                                "passes_delta": delta,
-                                "uid": guard.uid,
-                                "passes": ev["passes"]})
+                if TAILGATE_POST:
+                    poster.enqueue({"type": "tailgate", "node": node, "ts": parser.ts(),
+                                    "window_ms": guard.window_ms,
+                                    "passes_delta": delta,
+                                    "uid": guard.uid,
+                                    "passes": ev["passes"]})
+                else:
+                    log("[TAILGATE] 未上报（TAILGATE_POST=False，契约 4 v1.0 未含此类）")
 
 
 def send(ser, s):
@@ -636,6 +652,9 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         log("\n[bye] 收到 Ctrl+C（队列/发送计数见上一条 heartbeat）")
+
+
+
 
 
 

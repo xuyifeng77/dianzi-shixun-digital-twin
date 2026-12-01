@@ -1,4 +1,4 @@
-# B · 视觉节点
+﻿# B · 视觉节点
 
 > 角色：**两块 Duo 从插电没反应到连跑 1 h 不掉**；桥接脚本 `duo_bridge_v1_5.py`（v1.5.2）责任人。
 > 本文件夹：B 岗作业书、桥接、采集脚本与证据。共享材料见 [`../共享/`](../共享/)。
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 1 | 两块板通电、SSH、`camera-test.sh` 出图、固定 IP/hostname/MAC | 节点操作手册（一页，见 [`09-B岗-视觉节点.md`](09-B岗-视觉节点.md)） | D2 ✅（**出图 11-23**；IP/hostname/MAC 11-24 绑定，**11-29 B-11 板侧三条实测**） |
 | 2 | TDL 人脸检测跑通（`scrfd_768_432_int8_1x.cvimodel`，SG200X 版） | 推理脚本，连跑 1 h 不崩 | D3–D4 ✅ 模型与推流；1 h 稳定性见 [`evidence/D6`](evidence/D6) |
-| 3 | 桥接 **v1.5.2**：TailGuard 窗口判定、队列 200、重试 3 次、PC 串口宿主 | [`duo_bridge_v1_5.py`](duo_bridge_v1_5.py) | ✅ 11-29（29 项单测全过；`tailgate` 帧待 A 裁是否升契约 4 v1.1） |
+| 3 | 桥接 **v1.5.2**：TailGuard 窗口判定、队列 200、重试 3 次、PC 串口宿主 | [`duo_bridge_v1_5.py`](duo_bridge_v1_5.py) | ✅ 11-29（29 项单测全过；`tailgate` 帧 **11-30 已裁：不升版**，默认不上报，只打日志） |
 | 4 | ① 路线 PC 串口宿主（Windows 侧起桥） | [`bridge_host_pc.ps1`](bridge_host_pc.ps1) | ✅ 11-28 |
 | 5 | α/β 两种架构采集程序（α 传原始流、β 只传结论） | [`capture_alpha.py`](capture_alpha.py) / [`capture_beta.py`](capture_beta.py) | ✅ 11-25 |
 | 6 | 与 D 联调 Duo→PC JSON（契约 4） | [`../D/11-D岗-数据与实验.md`](../D/11-D岗-数据与实验.md)、[`../A/17-契约4-Duo与PC-JSON-schema-v1.0.md`](../A/17-契约4-Duo与PC-JSON-schema-v1.0.md) | 契约 4 v1.0 **11-29 冻结**；真流联调待 UNO |
@@ -33,7 +33,7 @@
 | [`tools/clock_skew.ps1`](tools/clock_skew.ps1) | 板/PC 时钟偏差测量（72 行） | 11-27 |
 | [`tools/find_boards.ps1`](tools/find_boards.ps1) | 扫网段找板、核对 MAC（93 行） | 11-29 |
 | [`回执-2026-11-28-B.md`](回执-2026-11-28-B.md) | **对 A 的 4 条回执**（契约 4、节点名、pattern_ms、DASH_URL），150 行 | 11-28；A 已收讫（`A/22`） |
-| [`契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md`](契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md) | **v1.1 提案稿**：在 v1.0 七类上增 §九 `tailgate`；标题"定稿待签"是旧名 | **未批**；现行仍是 `A/17` v1.0，`tailgate` 是否升版待 A 裁 |
+| [`契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md`](契约4-Duo到PC-JSON-schema-v1.1-定稿待签.md) | **v1.1 提案稿**：在 v1.0 七类上增 §九 `tailgate`；标题"定稿待签"是旧名 | **未批**；现行仍是 `A/17` v1.0，`tailgate` **11-30 已裁：不升版** |
 | [`报告-第5章-初稿.md`](报告-第5章-初稿.md) | 报告第 5 章：视觉节点实现、α/β、实测与图 | 11-29 交付 |
 | [`evidence/`](evidence/) | 证据库 **48 个文件**：`D2`–`D8`（出图、模型、串口、1 h、α/β、D8 四组带宽）＋ [`README.md`](evidence/README.md) 索引 | 11-29 相对路径整改完成 |
 | [`samples/ingest_2026-11-25.jsonl`](samples/ingest_2026-11-25.jsonl) | 给 D 的 `/ingest` 真样本（11-25 抓取） | 已交 D |
@@ -63,3 +63,4 @@
 - 交接卡：`handoff/B.md`（**已交 11-29，路径已改相对路径**）。
 
 > README 更新：2026-11-30（补 v1.5.2 桥接、PC 宿主、29 项单测、tools、回执、第 5 章与 evidence 48 件；旧原型 v1.1 降为归档）。
+

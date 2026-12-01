@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""B/tests —— duo_bridge v1.5.1 / capture_beta 的离线自测（不需要 UNO、不需要看板）
+"""B/tests —— duo_bridge v1.5.2 / capture_beta 的离线自测（不需要 UNO、不需要看板）
 
 跑：
     python -m unittest -v test_bridge_v1_5.py
@@ -254,4 +254,5 @@ class TestTailGuard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
