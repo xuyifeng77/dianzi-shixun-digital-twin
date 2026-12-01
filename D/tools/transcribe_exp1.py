@@ -5,9 +5,10 @@
 - 时间戳 ISO8601(+08:00) -> Unix 秒（3 位小数），契约 3 §0 要求浮点
 - tx_bytes 空 -> NA（A 的指令：空着就标 NA），并写 note 标记 `#bw_measured`
 - 缺测列一律 NA（未测不许估）
-产出：
-  D/data/exp1/summary_exp1.csv        每节点一行（含 node 列）
-  D/data/exp1/summary_exp1_by_group.csv  四组聚合（中位数 / max-min）
+产出（三个文件，列集按 A/24 §三 裁定拆分）：
+  D/data/exp1/summary_exp1.csv          canonical 27 列（契约 3 §2，**不含 node**）
+  D/data/exp1/summary_exp1_by_node.csv  节点级：run_id/node/时间/tx_bytes/bw_Bps
+  D/data/exp1/summary_exp1_by_group.csv 四组聚合（中位数 / max-min），F1 图用
 """
 import csv
 import os
@@ -39,14 +40,23 @@ def iso_to_epoch(s):
 
 
 COLS = [
-    "run_id", "ts_start", "ts_end", "duration_s", "arch", "n_nodes", "run", "node",
+    "run_id", "ts_start", "ts_end", "duration_s", "arch", "n_nodes", "run",
     "tx_bytes", "bw_Bps", "frame_count", "frames_rx", "frames_expected", "loss_pct",
     "fps", "node_fps", "rec_fps", "time_res_ms", "lat_e2e_ms", "lat_e2e_err_ms",
     "lat_pipe_ms", "infer_ms", "pc_cpu_pct", "cpu_scope", "duo_cpu_pct", "npu_pct",
     "dropped", "note",
 ]
 
+BY_NODE_COLS = [
+    "run_id", "node", "arch", "n_nodes", "run", "ts_start", "duration_s",
+    "tx_bytes", "bw_Bps", "note",
+]
+
 NA = "NA"
+
+# B 的源表把"没有原始字节增量"写成中文占位（`未记录` / `未留存` / `未测`）。
+# 契约 3 §0 规定缺失只允许 `NA`，所以这里全部归一，并在 note 里留 `#bw_measured`。
+TX_MISSING = {"", "未记录", "未留存", "未测", "-", "--", "NA", "na", "null", "None"}
 
 
 def main():
@@ -72,8 +82,12 @@ def main():
             notes.append("#bridge=v1.5")
         extra = (r.get("notes") or "").strip()
         if extra:
-            notes.append(extra)
-        if not tx:
+            # B 的中文占位标签不进 note（契约 3 §9 的标签表只收英文 # 标签）
+            extra = extra.replace("#tx_bytes未记录", "").replace("#tx_bytes未留存", "").strip(" ;")
+            # 首段若是场景说明（如 `VLC单路`），保留；纯标签段不重复加
+            if extra:
+                notes.append(extra)
+        if tx in TX_MISSING:
             notes.append("#bw_measured")      # 只有实测 B/s，没有原始字节增量
         if "nodeA" in (r.get("notes") or "") or "nodeB" in (r.get("notes") or ""):
             notes.append("#alias_normalized")
@@ -87,7 +101,7 @@ def main():
             "n_nodes": n_nodes,
             "run": run_no,
             "node": node,
-            "tx_bytes": tx if tx else NA,
+            "tx_bytes": NA if tx in TX_MISSING else tx,
             "bw_Bps": bw if bw else NA,
             # 以下全部未测 —— 按契约 3 规则 5 只写 NA，不估
             "frame_count": NA, "frames_rx": NA, "frames_expected": NA, "loss_pct": NA,
@@ -100,12 +114,23 @@ def main():
 
     out.sort(key=lambda x: (x["arch"], x["n_nodes"], x["run"], x["node"]))
     os.makedirs(OUT_DIR, exist_ok=True)
+
+    # 节点级（A/24 §三：node 不进 canonical，单独出表）
+    by_node = [{k: r[k] for k in BY_NODE_COLS} for r in out]
+    p3 = os.path.join(OUT_DIR, "summary_exp1_by_node.csv")
+    with open(p3, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=BY_NODE_COLS)
+        w.writeheader()
+        w.writerows(by_node)
+    print("wrote", p3, len(by_node), "rows")
+
+    canon = [{k: r[k] for k in COLS} for r in out]
     p1 = os.path.join(OUT_DIR, "summary_exp1.csv")
     with open(p1, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=COLS)
         w.writeheader()
-        w.writerows(out)
-    print("wrote", p1, len(out), "rows")
+        w.writerows(canon)
+    print("wrote", p1, len(canon), "rows,", len(COLS), "cols")
 
     # ---- 组级聚合（F1 图用）：N=2 先把同 run 的两块相加 ----
     groups = {}
