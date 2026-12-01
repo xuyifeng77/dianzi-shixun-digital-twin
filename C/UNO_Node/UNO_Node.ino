@@ -17,6 +17,8 @@
  *   ⑧ handleSerial()：超长帧改为"丢弃到本帧结束"，避免残片被当成新帧
  *   ⑨ IRremote 裁到单一协议（NEC）：Flash 28080→23254 B、SRAM 1451→1251 B，
  *      把静态占用从 70% 压到 61%，给栈和后续功能留余量（附录 A.6 实测）
+ *   ⑩ pcfRead()：切通道后等 2 ms + 连读 3 次取中位数。未加时四路模拟互相串值
+ *      （5 帧里 1 帧整组错位），导致 smoke 误报 @A,1,SMOKE。帧格式与时序不变。
  *
  * ---------------------------------------------------------------------
  * 定位：UNO 提供"物理事实"（环境感知 / 门禁执行 / 本地安全联锁），
@@ -132,10 +134,22 @@ uint8_t pcfRead(uint8_t ch) {
   Wire.beginTransmission(PCF_ADDR);
   Wire.write(0x40 | (ch & 0x03));        /* bit6=模拟输出使能，低2位=通道 */
   Wire.endTransmission();
+  delay(2);                              /* ⑩ 等通道切换 + 转换完成：不等待会偶尔读到
+                                            上一个通道的残留值，表现是四路互相串数 */
+
   Wire.requestFrom(PCF_ADDR, (uint8_t)1);
   if (Wire.available()) Wire.read();     /* 首个字节是上次转换缓存，丢弃 */
-  Wire.requestFrom(PCF_ADDR, (uint8_t)1);/* 第二次读才是本通道新值 */
-  return Wire.available() ? Wire.read() : 0;
+
+  /* 连读 3 次取中位数：滤掉偶发错位（实测未加时 5 帧里有 1 帧整组错位） */
+  uint8_t v[3];
+  for (uint8_t i = 0; i < 3; i++) {
+    Wire.requestFrom(PCF_ADDR, (uint8_t)1);
+    v[i] = Wire.available() ? Wire.read() : 0;
+  }
+  if (v[0] > v[1]) { uint8_t t = v[0]; v[0] = v[1]; v[1] = t; }
+  if (v[1] > v[2]) { uint8_t t = v[1]; v[1] = v[2]; v[2] = t; }
+  if (v[0] > v[1]) { uint8_t t = v[0]; v[0] = v[1]; v[1] = t; }
+  return v[1];
 }
 
 /* ---------------- 6. 显示（全 ASCII；中文需换 U8g2 中文子集字库） ---------- */
