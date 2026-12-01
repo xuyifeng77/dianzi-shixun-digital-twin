@@ -282,3 +282,28 @@ heartbeat | env | alarm | count | door | rfid(card) | link(metric)
 
 `count`（U 型光电）是**能进看板**的（走 UNO → bridge → `/ingest`），
 所以「实验二的真值侧」没问题，缺的是「视觉侧」的落表。
+
+
+### 11.4 修复后复核（B 侧，2026-12-01 18:2x，app.py 提交 1fbb6b4）
+
+用 `--save-infer` 起在临时端口，逐条 POST：
+
+| 请求 | 结果 |
+|---|---|
+| `{"type":"infer",...,"count":1,"age_s":0.2}` | `200 {"ok":true,"stored":true,"saved":true}` |
+| `{"type":"count",...,"passes":38}` | `200 {"ok":true,"count":38}` |
+| `{"type":"env",...}` | `200 {"ok":true}` |
+| `{"type":"tailgate",...}`（未知类型） | **400**（契约 4 §2 的"拒收"语义已生效） |
+
+落盘（全部符合契约 3 的"原始帧只增不改"）：
+
+```
+raw/infer/milky-a_20261201.jsonl   {"ts_rx":…,"node":"milky-a","raw":{"type":"infer","count":1,"age_s":0.2}}
+raw/count/milky-a_20261201.jsonl   {"ts_rx":…,"node":"milky-a","count_raw":38,"count":38}
+raw/env/milky-a_20261201.jsonl     {"ts_rx":…,"node":"milky-a","raw":{"type":"env",…}}
+```
+
+`/api/state`：`online=1`、`save_infer=true`、节点含 `infer=@{count;age_s;ts}`。
+
+**结论**：契约 4 的 7 类消息，看板侧现已全部实现；`infer` 落盘通过 `--save-infer` 开关控制
+（默认关，实验期打开）。B 侧的 `[reject]` 提示保留——以后再出现类似"契约没实现"的情况能立刻发现。
