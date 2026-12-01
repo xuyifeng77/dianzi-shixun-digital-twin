@@ -4,6 +4,10 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\find_boards.ps1
 #   powershell ... -File .\find_boards.ps1 -Prefix 192.168.1.      # 手动指定网段
 #   powershell ... -File .\find_boards.ps1 -NoSweep                # 只查 ARP 表，不扫网段（快）
+#   powershell ... -File .\find_boards.ps1 -Full                   # 扫全段 1-254（仅私有网段用）
+#
+# ⚠️ 默认只扫 .1-.64 与 .200-.254（常见 DHCP 区间）。
+#    校园网是 10.x 大网段，全段扫会扫到别人网段，答辩现场请用 -NoSweep。
 #
 # 原理：两块 Duo 的 MAC 是我们自己改的、固定不变：
 #       02:01:0a:00:00:0a = milky-a ；02:01:0b:00:00:0b = milky-b
@@ -17,7 +21,8 @@
 param(
     [string]$Prefix = "",
     [int]$TimeoutMs = 150,
-    [switch]$NoSweep
+    [switch]$NoSweep,
+    [switch]$Full
 )
 
 $known = [ordered]@{
@@ -78,9 +83,14 @@ $found = Get-Boards
 if ($found.Count -lt 2 -and -not $NoSweep) {
     Write-Host ""
     Write-Host ("  未找全，开始扫 {0}1-254 （约 10-40 秒）..." -f $Prefix) -ForegroundColor Yellow
-    for ($i = 1; $i -le 254; $i++) {
+    # 默认只扫常见 DHCP 区间（.1-.64 / .200-.254），避免在校园网/别人网段上全段扫
+    $targets = if ($Full) { 1..254 } else { (@(1..64) + @(200..254)) }
+    Write-Host ("    扫 {0} 个地址（-Full 可扫全段；答辩现场建议用 -NoSweep）" -f $targets.Count) -ForegroundColor DarkGray
+    $n = 0
+    foreach ($i in $targets) {
         $null = ping -n 1 -w $TimeoutMs ("{0}{1}" -f $Prefix, $i) 2>&1
-        if ($i % 50 -eq 0) { Write-Host ("    ...{0}/254" -f $i) -ForegroundColor DarkGray }
+        $n++
+        if ($n % 40 -eq 0) { Write-Host ("    ...{0}/{1}" -f $n, $targets.Count) -ForegroundColor DarkGray }
     }
     $found = Get-Boards
 }
