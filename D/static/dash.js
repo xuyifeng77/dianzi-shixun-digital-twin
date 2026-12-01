@@ -1,336 +1,538 @@
-/* PC 看板前端（D3）—— 无框架、无 CDN，断网也能跑。
-   数据只从 /api/state 来，每 1 s 拉一次。 */
+/* 四目边缘 · 监控看板 v2 前端
+ * 数据全部来自 GET /api/state 与 GET /api/cameras；本文件不产生任何写入。
+ * 布局：左右/上下分隔可拖动（localStorage 记忆）；每个卡片可单窗放大（⤢ / Esc 还原）。
+ * 深链：?zoom=card-cams 放大某窗口；?pane=pane-timeline 切到某页签。
+ */
 (function () {
-  'use strict';
+  "use strict";
 
-  var state = null;
-  var tab = 'nodes';
-  var sub = 'env';
-  var NODE_COLORS = { 'milky-a': '#4c9aff', 'milky-b': '#b07cff', 'milky-c': '#4ec9a5', 'milky-d': '#e0b64c', unknown: '#8fa3bf' };
+  var $ = function (id) { return document.getElementById(id); };
+  var COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#f59e0b"];
+  var LV_ZH = { hazard: "危险", caution: "注意", deny: "拒绝", clear: "解除" };
+  var MAXPTS = 300;              // 前端自采样：1 s 一次 ≈ 5 min
+  var hist = {};                 // {node: {skew: [...], integ: [...]}}
+  var lastState = null;
+  var camList = [];
+  var filter = "all";
+  var evFilter = "all";
 
-  function $(id) { return document.getElementById(id); }
-  function txt(v, d) { return (v === null || v === undefined || v === '') ? (d || '—') : v; }
+  /* ---------- 时钟 ---------- */
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+  function tickClock() {
+    var d = new Date();
+    $("clock").textContent = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    var wd = "日一二三四五六"[d.getDay()];
+    $("date").textContent = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " 周" + wd;
+  }
+  setInterval(tickClock, 1000); tickClock();
 
+  /* ---------- 布局：拖动分隔 ---------- */
+  (function initSplit() {
+    var main = $("main"), v = $("splitV"), hl = $("splitHL"), hr = $("splitHR"), x = $("splitX");
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem("dash-layout") || "null"); } catch (e) {}
+    if (saved) {
+      if (saved.lw) main.style.setProperty("--lw", saved.lw);
+      if (saved.th) main.style.setProperty("--th", saved.th);
+    }
+    function save() {
+      try {
+        localStorage.setItem("dash-layout", JSON.stringify({
+          lw: main.style.getPropertyValue("--lw"),
+          th: main.style.getPropertyValue("--th")
+        }));
+      } catch (e) {}
+    }
+    function drag(el, axis) {
+      if (!el) return;
+      el.addEventListener("mousedown", function (ev) {
+        ev.preventDefault();
+        var r = main.getBoundingClientRect(), row = (axis === "row");
+        document.body.classList.add("resizing");
+        if (row) document.body.classList.add("row");
+        function move(e) {
+          var pct = row ? ((e.clientY - r.top) / r.height) * 100
+                        : ((e.clientX - r.left) / r.width) * 100;
+          pct = Math.max(26, Math.min(74, pct));
+          main.style.setProperty(row ? "--th" : "--lw", pct.toFixed(2) + "%");
+          drawAll();
+        }
+        function up() {
+          document.body.classList.remove("resizing", "row");
+          document.removeEventListener("mousemove", move);
+          document.removeEventListener("mouseup", up);
+          save();
+        }
+        document.addEventListener("mousemove", move);
+        document.addEventListener("mouseup", up);
+      });
+      el.addEventListener("dblclick", function () {
+        main.style.removeProperty(axis === "row" ? "--th" : "--lw");
+        save(); drawAll();
+      });
+    }
+    drag(v, "col"); drag(hl, "row"); drag(hr, "row");
+    if (x) x.addEventListener("dblclick", function () {
+      main.style.removeProperty("--lw"); main.style.removeProperty("--th");
+      save(); drawAll();
+    });
+  })();
+
+  /* ---------- 单窗放大 ---------- */
+  document.querySelectorAll(".zoombtn").forEach(function (b) {
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var card = $(b.dataset.card);
+      var on = card.classList.toggle("zoom");
+      document.body.classList.toggle("zoom-on", on);
+      b.textContent = on ? "⤡" : "⤢";
+      b.title = on ? "还原（Esc）" : "放大本窗口（Esc 还原）";
+      setTimeout(drawAll, 60);
+    });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var z = document.querySelector(".card.zoom");
+    if (z) {
+      z.classList.remove("zoom");
+      document.body.classList.remove("zoom-on");
+      var b = z.querySelector(".zoombtn");
+      if (b) { b.textContent = "⤢"; b.title = "放大本窗口（Esc 还原）"; }
+      setTimeout(drawAll, 60);
+      return;
+    }
+    closeModal(); closeDrawer();
+  });
+
+  /* ---------- 抽屉 / 视频弹窗 ---------- */
+  function closeDrawer() { $("drawer").classList.remove("open"); }
+  function closeModal() { $("modal").classList.remove("open"); }
+  $("btnHelp").addEventListener("click", function () { $("drawer").classList.add("open"); });
+  $("btnDrawerClose").addEventListener("click", closeDrawer);
+  $("btnModalClose").addEventListener("click", closeModal);
+  $("modal").addEventListener("click", function (e) { if (e.target === $("modal")) closeModal(); });
+
+  function openCam(cam) {
+    $("modalBody").innerHTML =
+      '<div style="font-size:13px;color:#cfe4ff;font-weight:700">' + cam.id + " · " + cam.node + " · " + cam.label + "</div>" +
+      '<div style="margin-top:8px">等待视频流（RTSP 未接入）</div>' +
+      '<div style="font-size:11px;opacity:.7">通道 &nbsp;' + (cam.rtsp || "—") + " &nbsp;|&nbsp; " +
+      (cam.fps ? cam.fps.toFixed(1) + " fps" : "0.0 fps") + "</div>";
+    $("modal").classList.add("open");
+  }
+
+  /* ---------- 小工具 ---------- */
+  function n1(v, u) { return v === null || v === undefined ? "—" : (Math.round(v * 10) / 10) + (u || ""); }
   function ago(s) {
-    if (s === null || s === undefined) return '—';
-    if (s < 1) return '<1 s';
-    if (s < 60) return s.toFixed(1) + ' s 前';
-    return Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s 前';
+    if (s === null || s === undefined) return "—";
+    if (s < 1) return "<1 s";
+    if (s < 60) return Math.round(s) + " s";
+    if (s < 3600) return Math.round(s / 60) + " min";
+    return Math.round(s / 3600) + " h";
+  }
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function bar(pct, thrPct) {
+    pct = Math.max(0, Math.min(100, pct || 0));
+    var t = thrPct ? '<span class="thr" style="left:' + thrPct + '%"></span>' : "";
+    return '<div class="pbar"><i style="width:' + pct.toFixed(1) + '%"></i>' + t + "</div>";
+  }
+  function metric(label, val, unit, pct, cls, thrPct, tip) {
+    return '<div class="metric ' + (cls || "") + '">' +
+      '<div class="r1"><span class="k tip" data-tip="' + esc(tip || label) + '">' + label + "</span>" +
+      '<span class="vv">' + val + (unit ? "<small>" + unit + "</small>" : "") + "</span></div>" +
+      bar(pct, thrPct) + "</div>";
   }
 
-  /* ---------------- 页签 ---------------- */
-  function setTab(name) {
-    tab = name;
-    ['nodes', 'curves', 'events'].forEach(function (t) {
-      $('tab-' + t).classList.toggle('hide', t !== name);
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-tab') === name);
-    });
-    var hint = { nodes: '两个节点 · 状态机取 6 s / 30 s', curves: '窗口 5 min', events: '按 ts 排序' };
-    $('hint').textContent = hint[name] || '';
-    render();
+  /* ---------- 节点卡 ---------- */
+  function nodeCard(n, cfg) {
+    var cls = n.lv >= 2 ? "danger" : (n.lv === 1 ? "warn" : "");
+    if (n.status === "off") cls = "off";
+    var badge = n.status === "ok" ? '<span class="badge ok"><span class="dot"></span>在线</span>'
+      : n.status === "warn" ? '<span class="badge warn"><span class="dot"></span>链路异常</span>'
+        : '<span class="badge off"><span class="dot"></span>离线</span>';
+    var lvTxt = n.lv >= 2 ? "危险" : (n.lv === 1 ? "注意" : "正常");
+    var lvCls = n.lv >= 2 ? "danger" : (n.lv === 1 ? "warn" : "ok");
+    var srcTxt = n.src_zh && n.src_zh !== "—" ? n.src_zh : "—";
+    var hbPct = n.age_s === null ? 0 : Math.min(100, (n.age_s / cfg.warn_s) * 100);
+    var hbCls = n.age_s === null ? "danger" : (n.age_s > cfg.warn_s ? "danger" : (n.age_s > cfg.warn_s * 0.5 ? "warn" : "ok"));
+    var inf = (n.infer && n.infer.count !== null && n.infer.count !== undefined) ? Math.round(n.infer.count) + " 人" : "—";
+    var infTip = (n.infer && n.infer.age_s !== null && n.infer.age_s !== undefined) ? "（" + ago(n.infer.age_s) + "前）" : "";
+    var hasSkew = !(n.skew_s === null || n.skew_s === undefined);
+
+    return '<div class="node ' + cls + '">' +
+      '<div class="nhead"><span class="nm">' + esc(n.name) + '</span><span class="ip">' + esc(n.ip) + "</span>" +
+      badge + '<div class="lvl"><span class="lvlbig ' + lvCls + '">' + lvTxt + '</span>' +
+      '<span class="pat">' + (n.pattern || "—") + "</span></div></div>" +
+
+      '<div class="groups">' +
+      '<div class="grp"><div class="gl">通信指标</div>' +
+      metric("最后心跳", n1(n.age_s), "s", hbPct, hbCls, 100,
+        "最后一帧到达至今秒数；超过 " + cfg.warn_s + " s 判链路异常") +
+      metric("帧完整性", n1(n.integrity), "%", n.integrity || 0,
+        (n.integrity !== null && n.integrity < 95) ? "warn" : "ok", null,
+        "收到帧数 ÷ 期望帧数（@E 每 2 s 一帧）") +
+      metric("时钟偏差", hasSkew ? (n.skew_s > 0 ? "+" : "") + n.skew_s.toFixed(2) : "—",
+        hasSkew ? "s" : "", Math.min(100, Math.abs(n.skew_s || 0) * 100), "", null,
+        "节点时间 − 看板收到时刻，仅诊断用，不写 CSV") +
+      "</div>" +
+
+      '<div class="grp"><div class="gl">设备状态</div>' +
+      metric("门磁", n.door_zh || "—", (n.door_ago !== null && n.door_ago !== undefined) ? ago(n.door_ago) + "前" : "",
+        (n.door === null || n.door === undefined) ? 0 : (n.door ? 100 : 6), n.door ? "warn" : "", null,
+        "@D,0|1 门磁状态，只展示不参与判决") +
+      metric("复位 / 重启", n.reboots || 0, "次", Math.min(100, (n.reboots || 0) * 20), (n.reboots || 0) ? "warn" : "ok", null,
+        "MCU 复位次数；rst≠0 表示本次是重启后首帧") +
+      metric("视觉人数", inf, infTip, Math.min(100, (n.infer && n.infer.count ? n.infer.count : 0) * 10), "", null,
+        "β 本地推理输出的人次（infer.count），仅内存不落表") +
+      "</div>" +
+
+      '<div class="grp"><div class="gl">业务感知</div>' +
+      metric("本组人次", (n.count === null || n.count === undefined) ? "—" : n.count, "",
+        Math.min(100, (n.count || 0) * 8), "", null, "@C 累计人次差分；回退视为重启") +
+      metric("当前等级", "H" + (n.lv || 0), srcTxt, n.lv >= 2 ? 100 : (n.lv === 1 ? 55 : 8),
+        n.lv >= 2 ? "danger" : (n.lv === 1 ? "warn" : "ok"), null, "@A 等级：2=hazard / 1=caution / 0=clear") +
+      metric("丢帧 / 失败", (n.dropped || 0) + " / " + (n.post_failed || 0), "帧",
+        Math.min(100, (n.dropped || 0) * 5), (n.dropped || 0) ? "warn" : "ok", null,
+        "bridge 心跳统计：dropped=串口丢帧，failed=POST 失败") +
+      "</div></div>" +
+
+      '<div class="acts">' +
+      '<button class="btn" data-act="refresh" data-node="' + esc(n.name) + '">⟳ 刷新</button>' +
+      '<button class="btn" data-act="log" data-node="' + esc(n.name) + '">▤ 查看日志</button>' +
+      '<button class="btn" disabled title="后端未提供远程复位接口">⏻ 远程复位 <span class="perm">需授权</span></button>' +
+      "</div></div>";
   }
 
-  function setSub(name) {
-    sub = name;
-    $('sub-env').classList.toggle('hide', name !== 'env');
-    $('sub-link').classList.toggle('hide', name !== 'link');
-    Array.prototype.forEach.call(document.querySelectorAll('.subtabs button'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-sub') === name);
-    });
-    render();
+  function renderNodes(st) {
+    var box = $("nodes");
+    var nodes = st.nodes.filter(function (n) { return filter === "all" || n.name === filter; });
+    if (!nodes.length) {
+      box.innerHTML = '<div class="empty-node"><span class="big">◇</span>暂无节点数据<br>' +
+        '<span style="font-size:11px">等待 bridge 上报 POST /ingest</span></div>';
+    } else {
+      box.innerHTML = nodes.map(function (n) { return nodeCard(n, st); }).join("");
+    }
+    var all = st.nodes.length, on = st.nodes.filter(function (n) { return n.status === "ok"; }).length;
+    $("nodes-sub").textContent = "在线 " + on + " · 离线 " + (all - on);
+    var known = st.nodes.map(function (n) { return n.name; });
+    var ext = ["milky-c", "milky-d"].filter(function (x) { return known.indexOf(x) < 0; });
+    if (ext.length && filter === "all") {
+      box.insertAdjacentHTML("beforeend",
+        '<div class="nodes-foot"><span class="badge off">扩展位 · 未接入</span>' +
+        ext.map(function (x) { return '<span class="ip">' + x + "</span>"; }).join("") +
+        '<span style="margin-left:auto" class="fnewnote">无心跳 · 不参与统计</span></div>');
+    }
   }
 
-  /* ---------------- 总览 ---------------- */
-  function renderOverview() {
-    if (!state) return;
-    $('ov-online').textContent = state.online + '/' + state.total;
-    var al = $('ov-alarm');
-    al.textContent = state.alarms;
-    al.style.color = state.alarms ? '#ef5350' : '#35c46b';
-    $('ov-events').textContent = state.events_today;
-    $('ov-timeout').textContent = state.warn_s.toFixed(0) + ' s / ' + state.offline_s.toFixed(0) + ' s';
-    $('clock').textContent = state.now_text;
-  }
-
-  /* ---------------- 节点卡 ---------------- */
-  var LV_STYLE = {
-    hazard: 'background:rgba(239,83,80,.18);color:#ff8a87;border:1px solid rgba(239,83,80,.45)',
-    caution: 'background:rgba(240,180,41,.15);color:#ffce5c;border:1px solid rgba(240,180,41,.4)',
-    deny: 'background:rgba(176,124,255,.15);color:#c9a6ff;border:1px solid rgba(176,124,255,.4)'
-  };
-
-  function renderRecent() {
-    var ul = $('recent');
-    if (!ul) return;
-    ul.innerHTML = '';
-    if (!state.events.length) {
-      ul.innerHTML = '<li style="color:#8fa3bf">还没有事件</li>';
+  /* ---------- 视频 ---------- */
+  function renderCams() {
+    var box = $("vgrid");
+    var list = camList.filter(function (c) { return filter === "all" || c.node === filter; });
+    box.classList.toggle("single", list.length === 1);
+    if (!list.length) {
+      box.innerHTML = '<div class="vt" style="grid-column:1/-1"><div class="empty">' +
+        '<span class="ic">▣</span>该节点无摄像头<br>' +
+        '<span style="font-size:10px;opacity:.7">在 D/app.py 的 CAMERAS 里登记</span></div></div>';
       return;
     }
-    state.events.slice(0, 5).forEach(function (e) {
-      var badge = (e.level && e.level !== 'NA')
-        ? '<span class="lv" style="' + (LV_STYLE[e.level] || '') + '">' + e.level_zh + '</span>'
-        : '<span class="lv" style="background:#1c2740;color:#8fa3bf;border:1px solid #2b3b58">解除</span>';
-      var li = document.createElement('li');
-      li.innerHTML = '<span class="t">' + e.t + '</span>' +
-        '<span class="nm">' + e.node + '</span>' +
-        '<span class="ev">' + e.src_zh + ' · ' + e.event_zh + '</span>' + badge;
-      ul.appendChild(li);
+    box.innerHTML = list.map(function (c) {
+      var live = c.state === "live";
+      var txt = live ? "" : (c.state === "pending"
+        ? '<div class="empty"><span class="ic">▣</span>等待视频流</div>'
+        : '<div class="empty"><span class="ic">▣</span>无信号<span style="display:block;font-size:10px;opacity:.7">节点未接入或通道未配置</span></div>');
+      return '<div class="vt' + (live ? " live" : "") + '" data-cam="' + esc(c.id) + '">' +
+        '<div class="scan"></div>' +
+        '<div class="ov tl"><span class="cam">' + esc(c.id) + '</span><span class="meta">' +
+        esc(c.node) + (c.label ? " · " + esc(c.label) : "") + "</span>" +
+        (live ? '<span class="rec"><span class="dot"></span>REC</span>' : "") + "</div>" +
+        txt +
+        '<div class="ov br"><span class="meta">' + (c.ts || "—") + '</span>' +
+        '<span class="fps' + (c.fps ? "" : " zero") + '">' + (c.fps ? c.fps.toFixed(1) : "0.0") + " fps</span></div>" +
+        '<div class="zoom">⤢ 放大</div></div>';
+    }).join("");
+    box.querySelectorAll(".vt").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var c = camList.filter(function (x) { return x.id === el.dataset.cam; })[0];
+        if (c) openCam(c);
+      });
     });
+    $("cams-sub").textContent = list.length + " 路 · 点击放大";
   }
 
-  function renderNodes() {
-    if (!state) return;
-    var box = $('nodecards');
-    box.innerHTML = '';
-    if (!state.nodes.length) {
-      box.innerHTML = '<div class="empty">还没有任何帧。启动 mock：<code>python app.py --mock</code></div>';
-      renderRecent();
-      return;
+  /* ---------- 告警 ---------- */
+  function renderEvents(st) {
+    var box = $("events");
+    var evs = st.events.filter(function (e) { return evFilter === "all" || e.level === evFilter; });
+    var all = st.events.length;
+    if (!evs.length) {
+      box.innerHTML = '<div class="empty-list"><span class="big">✓</span>' +
+        (all ? "当前筛选下没有事件" : "近期无告警 · 一切正常") +
+        '<span style="font-size:11px">事件按 ts 排序，落盘 data/raw/events/</span></div>';
+    } else {
+      box.innerHTML = evs.slice(0, 80).map(function (e, i) {
+        var hot = (e.level === "hazard" || e.level === "caution") && i < 3;
+        var srcTxt = (e.src_zh && e.src_zh !== "—") ? esc(e.src_zh) + " · " : "";
+        var desc = "<b>" + esc(e.node) + "</b> " + srcTxt + esc(e.event_zh || e.event) +
+          (e.pattern && e.pattern !== "NA" ? " · 节奏 " + esc(e.pattern) : "") +
+          (e.note ? ' · <span style="color:#8fa4bd">' + esc(e.note) + "</span>" : "");
+        return '<div class="ev' + (hot ? " hot" : "") + '" data-ts="' + e.ts + '">' +
+          '<span class="t">' + esc(e.t) + '</span>' +
+          '<span class="lvl ' + esc(e.level || "clear") + '">' + esc(LV_ZH[e.level] || "—") + "</span>" +
+          '<span class="desc">' + desc + "</span>" +
+          '<span class="go">定位 →</span></div>';
+      }).join("");
+      box.querySelectorAll(".ev").forEach(function (el) {
+        el.addEventListener("click", function () { gotoEvent(parseFloat(el.dataset.ts)); });
+      });
     }
-    state.nodes.forEach(function (n) {
-      var st = n.status === 'ok' ? '在线' : (n.status === 'warn' ? '链路异常' : (n.frames_rx ? '离线' : '未上线'));
-      var lvCls = n.lv >= 2 ? 'hazard' : (n.lv === 1 ? 'caution' : 'norm');
-      var lvTxt = n.lv >= 2 ? '危险' : (n.lv === 1 ? '注意' : '正常');
-      var pat = n.pattern ? n.pattern + ' ms' : '—';
-      var integ = n.integrity === null ? '—' : n.integrity.toFixed(1) + '%';
-      var cnt = (n.count === null || n.count === undefined) ? '—' : n.count;
-      var skew = (n.skew_s === null || n.skew_s === undefined) ? '—'
-        : (n.skew_s > 0 ? '+' : '') + n.skew_s.toFixed(2) + ' s';
-      var drop = (n.dropped || 0) + ' 帧 / 失败 ' + (n.post_failed || 0);
-      var el = document.createElement('div');
-      el.className = 'card ' + n.status;
-      el.innerHTML =
-        '<div class="chead"><span class="name">' + n.name + '</span>' +
-        '<span class="ip">' + n.ip + '</span>' +
-        '<span class="pill ' + n.status + '">' + st + '</span></div>' +
-        '<div class="lvl"><span class="lvlbig ' + lvCls + '">' + lvTxt + '</span>' +
-        '<span class="pat">' + pat + '</span></div>' +
-        '<dl>' +
-        '<div><dt>最后心跳</dt><dd>' + ago(n.age_s) + '</dd></div>' +
-        '<div><dt>报警来源</dt><dd>' + txt(n.src_zh) + '</dd></div>' +
-        '<div><dt>门磁</dt><dd>' + n.door_zh + (n.door_ago !== null ? '（' + ago(n.door_ago) + '）' : '') + '</dd></div>' +
-        '<div><dt>本组人次</dt><dd>' + cnt + '</dd></div>' +
-        '<div><dt>帧完整性</dt><dd>' + integ + '</dd></div>' +
-        '<div><dt>复位 / 重启</dt><dd>rst=' + n.rst + ' · ' + n.reboots + ' 次</dd></div>' +
-        '<div><dt>时钟偏差 / 丢帧</dt><dd>' + skew + ' · ' + drop + '</dd></div>' +
-        '</dl>';
-      box.appendChild(el);
+    var cnt = { hazard: 0, caution: 0, deny: 0, clear: 0 };
+    st.events.forEach(function (e) { if (cnt[e.level] !== undefined) cnt[e.level]++; });
+    var label = { all: "全部", hazard: "危险", caution: "注意", deny: "拒绝", clear: "解除" };
+    $("chips").querySelectorAll(".chip").forEach(function (c) {
+      var k = c.dataset.lv;
+      c.textContent = label[k] + " " + (k === "all" ? st.events.length : (cnt[k] || 0));
     });
-    renderRecent();
   }
 
-  /* ---------------- 曲线 ---------------- */
-  function pts(tsArr, valArr) {
-    var out = [];
-    for (var i = 0; i < tsArr.length; i++) out.push([tsArr[i], valArr[i]]);
-    return out;
+  function gotoEvent(ts) {
+    var tab = document.querySelector('.tab[data-pane="pane-timeline"]');
+    if (tab) tab.click();
+    document.querySelectorAll("#tbl-events tr[data-ts]").forEach(function (r) {
+      if (Math.abs(parseFloat(r.dataset.ts) - ts) < 0.001) {
+        r.scrollIntoView({ block: "center" });
+        r.classList.add("flash");
+        setTimeout(function () { r.classList.remove("flash"); }, 2600);
+      }
+    });
   }
 
+  /* ---------- 表格 ---------- */
+  function renderTables(st) {
+    var head = "<tr><th>节点</th><th>IP</th><th>状态</th><th class='num'>心跳 s</th><th class='num'>完整性 %</th>" +
+      "<th class='num'>偏差 s</th><th>门磁</th><th class='num'>复位</th><th class='num'>视觉人数</th>" +
+      "<th class='num'>本组人次</th><th>等级</th><th>来源</th></tr>";
+    var rows = st.nodes.filter(function (n) { return filter === "all" || n.name === filter; }).map(function (n) {
+      return "<tr><td><b>" + esc(n.name) + "</b></td><td class='muted'>" + esc(n.ip) + "</td>" +
+        "<td>" + (n.status === "ok" ? "在线" : n.status === "warn" ? "链路异常" : "离线") + "</td>" +
+        "<td class='num'>" + n1(n.age_s) + "</td><td class='num'>" + n1(n.integrity) + "</td>" +
+        "<td class='num'>" + (n.skew_s === null || n.skew_s === undefined ? "—" : n.skew_s.toFixed(2)) + "</td>" +
+        "<td>" + (n.door_zh || "—") + "</td><td class='num'>" + (n.reboots || 0) + "</td>" +
+        "<td class='num'>" + ((n.infer && n.infer.count != null) ? Math.round(n.infer.count) : "—") + "</td>" +
+        "<td class='num'>" + (n.count == null ? "—" : n.count) + "</td>" +
+        "<td>H" + (n.lv || 0) + "</td><td class='muted'>" + esc(n.src_zh || "—") + "</td></tr>";
+    }).join("");
+    $("tbl-nodes").innerHTML = head + (rows || "<tr><td colspan='12' class='muted'>暂无节点</td></tr>");
+
+    var h2 = "<tr><th>时间</th><th>节点</th><th>来源</th><th>事件</th><th>等级</th><th>节奏 ms</th><th>备注</th></tr>";
+    var r2 = st.events.map(function (e) {
+      return "<tr data-ts='" + e.ts + "'><td class='muted'>" + esc(e.t) + "</td><td>" + esc(e.node) + "</td>" +
+        "<td>" + esc(e.src_zh) + "</td><td>" + esc(e.event_zh) + "</td>" +
+        "<td><span class='lvl " + esc(e.level || "clear") + "'>" + esc(LV_ZH[e.level] || "—") + "</span></td>" +
+        "<td class='muted'>" + esc(e.pattern || "—") + "</td><td class='muted'>" + esc(e.note || "") + "</td></tr>";
+    }).join("");
+    $("tbl-events").innerHTML = h2 + (r2 || "<tr><td colspan='7' class='muted'>暂无事件</td></tr>");
+  }
+
+  /* ---------- 图表 ---------- */
   function chart(cv, series, opt) {
     if (!cv) return;
     var dpr = window.devicePixelRatio || 1;
-    var W = cv.clientWidth || 600, H = cv.clientHeight || 170;
-    cv.width = Math.max(1, Math.round(W * dpr));
-    cv.height = Math.max(1, Math.round(H * dpr));
-    var g = cv.getContext('2d');
+    var w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    var g = cv.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, W, H);
-
-    var pad = { l: 44, r: 66, t: 14, b: 20 };
-    var iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
-    var now = (state && state.server_ts) || Date.now() / 1000;
-    var t0 = now - 300, t1 = now;
-
-    var lo = Infinity, hi = -Infinity;
-    series.forEach(function (s) {
-      s.pts.forEach(function (p) {
-        if (p[1] !== null && isFinite(p[1])) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
-      });
-    });
-    (opt.thresholds || []).forEach(function (th) { lo = Math.min(lo, th.v); hi = Math.max(hi, th.v); });
-    if (!isFinite(lo)) { lo = 0; hi = 1; }
-    if (hi - lo < 1e-9) { hi = lo + 1; }
-    var padv = (hi - lo) * 0.14;
-    lo -= padv; hi += padv;
-    if (opt.min !== undefined && lo < opt.min) lo = opt.min;
-
-    function X(t) { return pad.l + (t - t0) / (t1 - t0) * iw; }
-    function Y(v) { return pad.t + (1 - (v - lo) / (hi - lo)) * ih; }
-
-    // 网格 + y 标尺
-    g.font = '11px Consolas, monospace';
-    g.textBaseline = 'middle';
-    var rows = 4;
-    for (var r = 0; r <= rows; r++) {
-      var v = lo + (hi - lo) * r / rows;
-      var y = Y(v);
-      g.strokeStyle = 'rgba(255,255,255,.06)';
-      g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + iw, y); g.stroke();
-      g.fillStyle = '#6f86a8';
-      g.textAlign = 'right';
-      g.fillText(v.toFixed(Math.abs(hi) > 100 ? 0 : 1), pad.l - 6, y);
+    g.clearRect(0, 0, w, h);
+    var pad = { l: 6, r: 6, t: 14, b: 8 }, W = w - pad.l - pad.r, H = h - pad.t - pad.b;
+    var mn = opt.min, mx = opt.max;
+    g.strokeStyle = "rgba(255,255,255,.055)"; g.lineWidth = 1;
+    for (var i = 0; i <= 3; i++) {
+      var y = pad.t + H * i / 3;
+      g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + W, y); g.stroke();
     }
-    // x 标尺（每 60 s）
-    g.textAlign = 'center';
-    for (var m = 0; m <= 5; m++) {
-      var tt = t0 + m * 60, x = X(tt);
-      g.strokeStyle = 'rgba(255,255,255,.05)';
-      g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ih); g.stroke();
-      var d = new Date(tt * 1000);
-      var lab = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
-      g.fillStyle = '#6f86a8';
-      g.fillText(lab, x, pad.t + ih + 11);
-    }
-    // 轴名/单位（右上角，贴近刻度区但不压数字）
-    g.textAlign = 'right';
-    g.fillStyle = '#8fa3bf';
-    g.font = '11px "Microsoft YaHei UI", sans-serif';
-    g.fillText(opt.unit || '', W - 6, 9);
-
-    // 阈值线
-    (opt.thresholds || []).forEach(function (th) {
-      var y = Y(th.v);
-      g.strokeStyle = th.color || 'rgba(239,83,80,.55)';
+    g.font = "9px Consolas,monospace"; g.fillStyle = "#5c6f8a"; g.textAlign = "left";
+    g.fillText(mx.toFixed(opt.fix || 0), pad.l + 1, pad.t + 7);
+    g.fillText(mn.toFixed(opt.fix || 0), pad.l + 1, pad.t + H - 1);
+    if (opt.thr != null) {
+      var ty = pad.t + H * (1 - (opt.thr - mn) / (mx - mn));
+      g.strokeStyle = opt.thrColor || "rgba(240,74,74,.55)";
       g.setLineDash([4, 4]);
-      g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + iw, y); g.stroke();
+      g.beginPath(); g.moveTo(pad.l, ty); g.lineTo(pad.l + W, ty); g.stroke();
       g.setLineDash([]);
-      g.fillStyle = th.color || '#ef8a87';
-      g.font = '10.5px Consolas, monospace';
-      g.textAlign = 'left';
-      g.fillText(th.label, pad.l + iw + 6, y);
-    });
-
-    // 线
-    series.forEach(function (s) {
-      g.strokeStyle = s.color;
-      g.lineWidth = 1.8;
-      g.beginPath();
-      var on = false;
-      s.pts.forEach(function (p) {
-        if (p[1] === null || !isFinite(p[1])) { on = false; return; }
-        var x = X(p[0]), y = Y(p[1]);
-        if (!on) { g.moveTo(x, y); on = true; } else { g.lineTo(x, y); }
-      });
-      g.stroke();
-      // 最新点
-      for (var i = s.pts.length - 1; i >= 0; i--) {
-        if (s.pts[i][1] !== null && isFinite(s.pts[i][1])) {
-          g.fillStyle = s.color;
-          g.beginPath(); g.arc(X(s.pts[i][0]), Y(s.pts[i][1]), 2.6, 0, 6.2832); g.fill();
-          break;
-        }
+    }
+    series.forEach(function (s, k) {
+      var arr = s.v;
+      if (!arr || arr.length < 2) return;
+      g.beginPath(); g.lineWidth = 1.6; g.strokeStyle = COLORS[k % COLORS.length];
+      for (var i = 0; i < arr.length; i++) {
+        var x = pad.l + W * i / (arr.length - 1);
+        var v = Math.max(mn, Math.min(mx, arr[i]));
+        var yy = pad.t + H * (1 - (v - mn) / (mx - mn));
+        i ? g.lineTo(x, yy) : g.moveTo(x, yy);
       }
-    });
-
-    // 图例
-    var lx = pad.l + 8, ly = pad.t + 10;
-    series.forEach(function (s) {
-      g.fillStyle = s.color;
-      g.fillRect(lx, ly - 4, 14, 2.5);
-      g.fillStyle = '#cfe0f7';
-      g.font = '11px Consolas, monospace';
-      g.textAlign = 'left';
-      g.fillText(s.name, lx + 19, ly);
-      lx += 19 + g.measureText(s.name).width + 18;
+      g.stroke();
+      var lv = Math.max(mn, Math.min(mx, arr[arr.length - 1]));
+      var ly = pad.t + H * (1 - (lv - mn) / (mx - mn));
+      g.fillStyle = COLORS[k % COLORS.length];
+      g.beginPath(); g.arc(pad.l + W, ly, 2.4, 0, 7); g.fill();
     });
   }
 
-  function renderCurves() {
-    if (!state) return;
-    var names = Object.keys(state.curves).sort();
-    if (sub === 'env') {
-      var sets = [
-        { id: 'c-t', key: 't', unit: '℃', th: [{ v: 45, label: '45 ℃ L2' }] },
-        { id: 'c-smoke', key: 'smoke', unit: '0–255', min: 0, th: [{ v: 120, label: 'L1 120' }, { v: 200, label: 'L2 200' }] },
-        { id: 'c-flame', key: 'flame', unit: '0–255', min: 0, th: [{ v: 150, label: 'L1 150' }, { v: 250, label: 'L2 250' }] }
-      ];
-      sets.forEach(function (s) {
-        var series = names.map(function (n) {
-          return { name: n, color: NODE_COLORS[n] || '#8fa3bf', pts: pts(state.curves[n].ts, state.curves[n][s.key]) };
-        });
-        chart($(s.id), series, { unit: s.unit, min: s.min, thresholds: s.th });
-      });
-    } else {
-      var sets2 = [
-        { id: 'c-lat', key: 'lat', unit: 'ms', th: [] },
-        { id: 'c-bw', key: 'bw', unit: 'B/s', th: [] },
-        { id: 'c-cpu', key: 'cpu', unit: '%', th: [] }
-      ];
-      sets2.forEach(function (s) {
-        var series = names.map(function (n) {
-          var L = state.links[n] || { ts: [], lat: [], bw: [], cpu: [] };
-          return { name: n, color: NODE_COLORS[n] || '#8fa3bf', pts: pts(L.ts, L[s.key]) };
-        });
-        chart($(s.id), series, { unit: s.unit, min: 0, thresholds: s.th });
-      });
+  function collect() {
+    var st = lastState;
+    if (!st) return;
+    var names = st.nodes.map(function (n) { return n.name; })
+      .filter(function (n) { return filter === "all" || n === filter; });
+    var hb = [], skew = [], integ = [];
+    names.forEach(function (name) {
+      var c = st.curves[name], g = [];
+      if (c && c.ts && c.ts.length > 2) {
+        for (var i = 1; i < c.ts.length; i++) g.push(Math.min(30, c.ts[i] - c.ts[i - 1]));
+      }
+      hb.push({ v: g });
+      var n = st.nodes.filter(function (x) { return x.name === name; })[0];
+      if (!hist[name]) hist[name] = { skew: [], integ: [] };
+      if (n.skew_s != null) {
+        hist[name].skew.push(n.skew_s);
+        if (hist[name].skew.length > MAXPTS) hist[name].skew.shift();
+      }
+      if (n.integrity != null) {
+        hist[name].integ.push(n.integrity);
+        if (hist[name].integ.length > MAXPTS) hist[name].integ.shift();
+      }
+      skew.push({ v: hist[name].skew });
+      integ.push({ v: hist[name].integ });
+    });
+    var warn = st.warn_s || 6;
+    chart($("c-hb"), hb, { min: 0, max: Math.max(8, warn * 2), thr: warn, fix: 0 });
+    chart($("c-skew"), skew, { min: -1, max: 1, fix: 1 });
+    chart($("c-integ"), integ, { min: 90, max: 100, thr: 95, thrColor: "rgba(245,158,11,.5)", fix: 0 });
+
+    $("f-hb").textContent = (hb.length && hb[0].v.length) ? "最近 " + hb[0].v[hb[0].v.length - 1].toFixed(1) : "—";
+    $("f-skew").textContent = (names.length && hist[names[0]] && hist[names[0]].skew.length)
+      ? "最近 " + hist[names[0]].skew[hist[names[0]].skew.length - 1].toFixed(2) : "—";
+    $("f-integ").textContent = (names.length && hist[names[0]] && hist[names[0]].integ.length)
+      ? "最近 " + hist[names[0]].integ[hist[names[0]].integ.length - 1].toFixed(1) : "—";
+    $("f-warn").textContent = warn;
+    document.querySelectorAll(".warnS").forEach(function (e) { e.textContent = warn; });
+  }
+  function drawAll() { collect(); }
+  window.addEventListener("resize", drawAll);
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(function () { drawAll(); });
+    ["card-nodes", "card-cams", "card-alarms", "card-metrics"].forEach(function (id) {
+      var el = $(id); if (el) ro.observe(el);
+    });
+  }
+
+  /* ---------- 渲染主函数 ---------- */
+  function render(st) {
+    lastState = st;
+    $("v-online").textContent = st.online;
+    $("v-total").textContent = st.total;
+    $("v-alarm").textContent = st.alarms;
+    $("v-events").textContent = st.events_today;
+    var ok = st.nodes.filter(function (n) { return n.integrity != null; });
+    var avg = ok.length ? ok.reduce(function (a, n) { return a + n.integrity; }, 0) / ok.length : null;
+    $("v-integ").textContent = avg == null ? "—" : (Math.round(avg * 10) / 10);
+    $("kpi-online").className = "kpi " + ((st.online === st.total && st.total) ? "ok" : (st.online ? "warn" : "danger"));
+    $("kpi-alarm").className = "kpi " + (st.alarms ? "danger" : "ok");
+    $("kpi-events").className = "kpi " + (st.events_today ? "warn" : "ok");
+    $("src-tag").textContent = "POST /ingest" + (st.mock ? " · mock 数据" : "");
+    $("lg-a").textContent = st.nodes[0] ? st.nodes[0].name : "—";
+    $("lg-b").textContent = st.nodes[1] ? st.nodes[1].name : "—";
+
+    var sel = $("nodeFilter");
+    if (sel.options.length - 1 !== st.nodes.length) {
+      sel.innerHTML = '<option value="all">全部节点（' + st.nodes.length + '）</option>' +
+        st.nodes.map(function (n) { return '<option value="' + esc(n.name) + '">' + esc(n.name) + "</option>"; }).join("");
+      sel.value = filter;
     }
+    renderNodes(st); renderEvents(st); renderTables(st); drawAll();
   }
 
-  /* ---------------- 事件时间线 ---------------- */
-  function renderEvents() {
-    if (!state) return;
-    var body = $('evbody');
-    body.innerHTML = '';
-    if (!state.events.length) {
-      body.innerHTML = '<tr><td colspan="7" class="empty">还没有事件</td></tr>';
-      return;
-    }
-    state.events.slice(0, 60).forEach(function (e) {
-      var tr = document.createElement('tr');
-      tr.className = e.event === 'clear' ? 'clear' : (e.level || '');
-      var cls = e.level === 'hazard' ? 'hazard' : (e.level === 'caution' ? 'caution' : (e.level === 'deny' ? 'deny' : 'na'));
-      var badge = e.level === 'NA' || !e.level ? '<span class="badge na">—</span>'
-        : '<span class="badge ' + cls + '">' + e.level_zh + ' · ' + e.level + '</span>';
-      tr.innerHTML =
-        '<td class="ts">' + e.t + '</td>' +
-        '<td>' + e.node + '</td>' +
-        '<td>' + e.src_zh + ' <span style="color:#6f86a8">(' + e.src + ')</span></td>' +
-        '<td>' + e.event_zh + '</td>' +
-        '<td>' + badge + '</td>' +
-        '<td class="pat">' + txt(e.pattern) + '</td>' +
-        '<td style="color:#8fa3bf">' + txt(e.note, '') + '</td>';
-      body.appendChild(tr);
-    });
-  }
-
-  function render() {
-    renderOverview();
-    if (tab === 'nodes') renderNodes();
-    else if (tab === 'curves') renderCurves();
-    else renderEvents();
-  }
-
-  /* ---------------- 拉数据 ---------------- */
-  function tick() {
-    fetch('/api/state', { cache: 'no-store' })
+  function poll() {
+    fetch("/api/state", { cache: "no-store" })
       .then(function (r) { return r.json(); })
-      .then(function (s) {
-        state = s;
-        $('srvdot').classList.add('on');
-        $('ov-src').textContent = 'POST /ingest · ' + (s.mock ? 'mock_feed 假数据' : '真实节点（无 mock）');
-        render();
-      })
-      .catch(function () {
-        $('srvdot').classList.remove('on');
-      });
+      .then(render)
+      .catch(function () { $("src-tag").textContent = "连接中断 · 重试中"; });
+  }
+  function pollCams() {
+    fetch("/api/cameras", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { camList = j.cameras || []; renderCams(); })
+      .catch(function () {});
   }
 
-  var q = new URLSearchParams(location.search);
-  window.addEventListener('DOMContentLoaded', function () {
-    if (q.get('mock') === '1') window.__MOCK__ = true;
-    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
-      b.addEventListener('click', function () { setTab(b.getAttribute('data-tab')); });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('.subtabs button'), function (b) {
-      b.addEventListener('click', function () { setSub(b.getAttribute('data-sub')); });
-    });
-    setTab(q.get('tab') || 'nodes');
-    setSub(q.get('sub') || 'env');
-    tick();
-    setInterval(tick, 1000);
-    window.addEventListener('resize', function () { render(); });
+  /* ---------- 交互绑定 ---------- */
+  $("nodeFilter").addEventListener("change", function () {
+    filter = this.value; hist = {};
+    if (lastState) { renderNodes(lastState); renderTables(lastState); }
+    renderCams(); drawAll();
   });
+  document.querySelectorAll(".chip").forEach(function (c) {
+    c.addEventListener("click", function () {
+      document.querySelectorAll(".chip").forEach(function (x) { x.classList.remove("on"); });
+      c.classList.add("on"); evFilter = c.dataset.lv;
+      if (lastState) renderEvents(lastState);
+    });
+  });
+  document.querySelectorAll(".tab").forEach(function (t) {
+    t.addEventListener("click", function () {
+      document.querySelectorAll(".tab").forEach(function (x) { x.classList.remove("on"); });
+      t.classList.add("on");
+      document.querySelectorAll(".pane").forEach(function (p) { p.classList.remove("on"); });
+      var p = $(t.dataset.pane); if (p) p.classList.add("on");
+      setTimeout(drawAll, 40);
+    });
+  });
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-act]") : null;
+    if (!b) return;
+    var n = b.dataset.node;
+    if (b.dataset.act === "refresh") {
+      poll(); pollCams();
+      b.textContent = "✓ 已刷新";
+      setTimeout(function () { b.textContent = "⟳ 刷新"; }, 1200);
+    }
+    if (b.dataset.act === "log") {
+      var st = lastState;
+      var rows = st ? st.events.filter(function (x) { return x.node === n; }) : [];
+      $("modalBody").innerHTML = '<div style="font-size:13px;color:#cfe4ff;font-weight:700">' + esc(n) +
+        " · 最近事件</div>" +
+        '<div style="margin-top:6px;font-size:11.5px;line-height:1.9;text-align:left">' +
+        (rows.length ? rows.slice(0, 12).map(function (r) {
+          return esc(r.t) + " &nbsp;" + esc(LV_ZH[r.level] || "—") + " &nbsp;" + esc(r.src_zh) + esc(r.event_zh) +
+            (r.note ? " &nbsp;<span style='opacity:.6'>" + esc(r.note) + "</span>" : "");
+        }).join("<br>") : "该节点暂无事件") + "</div>";
+      $("modal").classList.add("open");
+    }
+  });
+
+  /* 深链：/?pane=pane-timeline 切页签；/?zoom=card-cams 放大某窗口 */
+  (function deepLink() {
+    var q = location.search;
+    var m = /[?&]pane=([\w-]+)/.exec(q);
+    if (m) {
+      var tab = document.querySelector('.tab[data-pane="' + m[1] + '"]');
+      if (tab) tab.click();
+    }
+    var z = /[?&]zoom=([\w-]+)/.exec(q);
+    if (z) {
+      var card = $(z[1]);
+      if (card) {
+        card.classList.add("zoom");
+        document.body.classList.add("zoom-on");
+        var btn = card.querySelector(".zoombtn");
+        if (btn) { btn.textContent = "⤡"; btn.title = "还原（Esc）"; }
+      }
+    }
+  })();
+
+  poll(); pollCams();
+  setInterval(poll, 1000);
+  setInterval(pollCams, 5000);
 })();

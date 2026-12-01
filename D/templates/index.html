@@ -1,101 +1,172 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>四目边缘 · 实验室数字孪生 · PC 看板</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>四目边缘 · 实验室数字孪生 · 监控看板</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div class="wrap">
 
-<header class="top">
-  <div class="brand">
-    <span class="logo">四目边缘</span>
-    <span class="sub">实验室数字孪生 · PC 看板</span>
-    <span class="ver">D3 · mock</span>
-  </div>
-  <div class="right">
-    <span class="dot" id="srvdot"></span>
-    <span id="clock" class="clock">--:--:--</span>
-  </div>
-</header>
+  <!-- 顶栏 -->
+  <div class="top">
+    <div class="brand">
+      <div class="logo">四目</div>
+      <div>
+        <h1>实验室数字孪生 · PC 监控看板</h1>
+        <p>边缘节点运维视图 <span id="src-tag">POST /ingest</span></p>
+      </div>
+    </div>
 
-<div class="overview" id="overview">
-  <div class="ov"><span class="k">在线节点</span><span class="v" id="ov-online">–/–</span></div>
-  <div class="ov"><span class="k">当前报警</span><span class="v" id="ov-alarm">–</span></div>
-  <div class="ov"><span class="k">今日事件</span><span class="v" id="ov-events">–</span></div>
-  <div class="ov"><span class="k">链路超时口径</span><span class="v small" id="ov-timeout">6 s / 30 s</span></div>
-  <div class="ov grow"><span class="k">数据来源</span><span class="v small" id="ov-src">mock_feed（假数据）</span></div>
+    <div class="kpis">
+      <div class="kpi ok" id="kpi-online">
+        <div class="lb"><span class="dot"></span>在线节点</div>
+        <div class="v"><span id="v-online">—</span><small>/ <span id="v-total">—</span></small></div>
+      </div>
+      <div class="kpi danger" id="kpi-alarm">
+        <div class="lb"><span class="dot"></span>当前告警</div>
+        <div class="v"><span id="v-alarm">—</span><small>条</small></div>
+      </div>
+      <div class="kpi warn" id="kpi-events">
+        <div class="lb"><span class="dot"></span>今日事件</div>
+        <div class="v"><span id="v-events">—</span><small>条</small></div>
+      </div>
+      <div class="kpi" id="kpi-integ">
+        <div class="lb">平均帧完整性</div>
+        <div class="v"><span id="v-integ">—</span><small>%</small></div>
+      </div>
+    </div>
+
+    <div class="tools">
+      <div class="clock"><span id="clock">--:--:--</span><small id="date">—</small></div>
+      <select id="nodeFilter" aria-label="节点筛选">
+        <option value="all">全部节点</option>
+      </select>
+      <button class="btn icon" id="btnHelp" title="字段与协议说明">?</button>
+    </div>
+  </div>
+
+  <!-- 主体：可拖动分隔 -->
+  <div class="main" id="main">
+
+    <section class="card" id="card-nodes">
+      <header>
+        <span class="bar"></span>
+        <h2>节点状态</h2>
+        <span class="sub" id="nodes-sub">—</span>
+        <div class="right">
+          <span class="fnewnote tip" data-tip="≤6 s 有新帧=在线；6–30 s=链路异常；>30 s=离线。阈值来自契约 3 §1.1，随 /api/state 的 warn_s / offline_s 下发。">判定口径 ⓘ</span>
+          <button class="btn icon zoombtn" data-card="card-nodes" title="放大本窗口（Esc 还原）">⤢</button>
+        </div>
+      </header>
+      <div class="body"><div class="nodes" id="nodes"></div></div>
+    </section>
+
+    <section class="card" id="card-cams">
+      <header>
+        <span class="bar" style="background:var(--violet)"></span>
+        <h2>实时画面</h2>
+        <span class="sub" id="cams-sub">4 路 · 点击放大</span>
+        <div class="right">
+          <span class="fnewnote tip" data-tip="视频走独立通道（RTSP/HLS），与 /ingest 解耦：无流只影响本窗口，不影响告警与曲线。当前后端未接入流，占位显示。">独立通道</span>
+          <button class="btn icon zoombtn" data-card="card-cams" title="放大本窗口（Esc 还原）">⤢</button>
+        </div>
+      </header>
+      <div class="vgrid" id="vgrid"></div>
+    </section>
+
+    <section class="card" id="card-alarms">
+      <header>
+        <span class="bar" style="background:var(--danger)"></span>
+        <h2>告警事件</h2>
+        <div class="chips" id="chips">
+          <span class="chip on" data-lv="all">全部</span>
+          <span class="chip" data-lv="hazard">危险</span>
+          <span class="chip" data-lv="caution">注意</span>
+          <span class="chip" data-lv="deny">拒绝</span>
+          <span class="chip" data-lv="clear">解除</span>
+        </div>
+        <div class="right">
+          <span class="fnewnote">倒序 · 点击定位</span>
+          <button class="btn icon zoombtn" data-card="card-alarms" title="放大本窗口（Esc 还原）">⤢</button>
+        </div>
+      </header>
+      <div class="body" id="events"></div>
+    </section>
+
+    <section class="card" id="card-metrics">
+      <header>
+        <span class="bar"></span>
+        <h2>实时指标</h2>
+        <span class="sub">窗口 5 min</span>
+        <div class="right">
+          <span class="legend"><i style="background:#38bdf8"></i><span id="lg-a">milky-a</span><i style="background:#a78bfa"></i><span id="lg-b">milky-b</span></span>
+          <div class="tabs" id="tabs">
+            <span class="tab" data-pane="pane-table">节点状态</span>
+            <span class="tab on" data-pane="pane-curves">实时曲线</span>
+            <span class="tab" data-pane="pane-timeline">报警时间线</span>
+          </div>
+          <button class="btn icon zoombtn" data-card="card-metrics" title="放大本窗口（Esc 还原）">⤢</button>
+        </div>
+      </header>
+
+      <div class="pane on" id="pane-curves">
+        <div class="charts">
+          <div class="chartcard"><h3>心跳间隔<span class="u">s</span></h3><canvas id="c-hb"></canvas>
+            <div class="foot"><span>阈值 <span id="f-warn">6</span> s</span><span id="f-hb">—</span></div></div>
+          <div class="chartcard"><h3>时钟偏差<span class="u">s</span></h3><canvas id="c-skew"></canvas>
+            <div class="foot"><span>|skew| &lt; 0.5 正常</span><span id="f-skew">—</span></div></div>
+          <div class="chartcard"><h3>帧完整性<span class="u">%</span></h3><canvas id="c-integ"></canvas>
+            <div class="foot"><span>阈值 95%</span><span id="f-integ">—</span></div></div>
+        </div>
+      </div>
+
+      <div class="pane" id="pane-table">
+        <div class="body"><table class="tbl" id="tbl-nodes"></table></div>
+      </div>
+
+      <div class="pane" id="pane-timeline">
+        <div class="body"><table class="tbl tl" id="tbl-events"></table></div>
+      </div>
+    </section>
+
+    <div class="split split-v" id="splitV" title="拖动调整左右比例 · 双击复位"></div>
+    <div class="split split-h" id="splitHL" title="拖动调整上下比例 · 双击复位"></div>
+    <div class="split split-h" id="splitHR"></div>
+    <div class="split split-x" id="splitX" title="双击复位分栏"></div>
+  </div>
 </div>
 
-<nav class="tabs" id="tabs">
-  <button data-tab="nodes" class="on">节点状态</button>
-  <button data-tab="curves">实时曲线</button>
-  <button data-tab="events">报警时间线</button>
-  <span class="hint" id="hint"></span>
-</nav>
+<!-- 帮助抽屉 -->
+<div class="drawer" id="drawer">
+  <header><span class="bar"></span><b>字段与协议说明</b>
+    <button class="btn icon" id="btnDrawerClose" style="margin-left:auto">✕</button></header>
+  <div class="body">
+    <h4>数据链路</h4>
+    Duo 固件经串口发 ASCII 帧给 <code>duo_bridge.py</code>，bridge 转 JSON <code>POST /ingest</code>；
+    看板只读内存，事件按契约 3 §6.2 落 <code>data/raw/events/</code>，环境帧落 <code>raw/env/</code>。
+    <h4>帧 → 字段</h4>
+    <code>@A,lv,src</code> → 等级与节奏（2=hazard 1000/500、1=caution 150/2850、0=clear）<br>
+    <code>@E</code> 2 s/帧 → 温度 / 烟雾 / 火焰 / 光照 + 心跳与完整性<br>
+    <code>@C,n</code> 累计人次 → 差分得“本组人次”，回退判重启<br>
+    <code>@D,0|1</code> → 门磁（只展示，不判级）<br>
+    <code>@R,uid</code> 失败 → 拒绝（deny 80x2/400）<br>
+    <code>infer.count</code> → 视觉人数（β 本地推理，仅内存）
+    <h4>在线判定</h4>
+    ≤<span class="warnS">6</span> s 有新帧 = 在线；6–30 s = 链路异常（黄）；&gt;30 s = 离线（灰）。
+    <h4>已知限制</h4>
+    视频通道未接入，四格为占位；<code>--save-infer</code> 打开后才把 infer/count 落盘。
+  </div>
+</div>
 
-<main>
-  <!-- 1 节点状态 -->
-  <section id="tab-nodes" class="tab">
-    <div class="cards" id="nodecards"></div>
-    <div class="panelrow">
-      <div class="card panel">
-        <h3>最近事件 <span class="u">最新 5 条 · 全量见"报警时间线"</span></h3>
-        <ul class="mini" id="recent"></ul>
-      </div>
-      <div class="card panel">
-        <h3>本页字段从哪来</h3>
-        <table class="mini-tbl">
-          <tr><td>等级 / 节奏</td><td><code>@A,&lt;lv&gt;,&lt;src&gt;</code> → 契约 3 §6.1</td></tr>
-          <tr><td>温度 / 烟雾 / 火焰</td><td><code>@E,...</code>，2 s 一帧</td></tr>
-          <tr><td>本组人次</td><td><code>@C,&lt;n&gt;</code> 累计值，回退即判重启</td></tr>
-          <tr><td>门磁</td><td><code>@D,0|1</code>，只在本页显示</td></tr>
-          <tr><td>拒绝 / 刷卡</td><td><code>@R,&lt;UID&gt;</code> 失败 → <code>deny</code></td></tr>
-          <tr><td>在线 / 完整性</td><td>按 <code>@E</code> 到达间隔与帧数推算</td></tr>
-        </table>
-      </div>
-    </div>
-    <p class="footnote">
-      在线判定：<b>≤ 6 s</b> 有新 <code>@E</code> 判在线 · <b>6–30 s</b> 判链路异常 · <b>&gt; 30 s</b> 判离线
-      （契约 3 v1.1f §1.1：<code>@E</code> 2 s/帧、bridge 每 10 s <code>@Q</code> 保活）。
-      完整性 = 收到帧数 ÷ 期望帧数（按 2 s 一帧推算）。门磁只在本页显示，不进事件表。
-    </p>
-  </section>
-
-  <!-- 2 实时曲线 -->
-  <section id="tab-curves" class="tab hide">
-    <div class="subtabs">
-      <button data-sub="env" class="on">环境三路（@E）</button>
-      <button data-sub="link">链路三路（@A/链路指标）</button>
-      <span class="hint">窗口 5 min · 每 2 s 一点 · 缺测断线不补 0</span>
-    </div>
-    <div class="charts" id="sub-env">
-      <div class="chartcard"><h3>温度 <span class="u">℃</span><span class="tag">@E.t</span></h3><canvas id="c-t"></canvas></div>
-      <div class="chartcard"><h3>烟雾 <span class="u">0–255</span><span class="tag">@E.smoke</span></h3><canvas id="c-smoke"></canvas></div>
-      <div class="chartcard"><h3>火焰 <span class="u">0–255</span><span class="tag">@E.flame</span></h3><canvas id="c-flame"></canvas></div>
-    </div>
-    <div class="charts hide" id="sub-link">
-      <div class="chartcard"><h3>端到端延迟 <span class="u">ms</span><span class="tag">lat_e2e_ms</span></h3><canvas id="c-lat"></canvas></div>
-      <div class="chartcard"><h3>上行带宽 <span class="u">B/s</span><span class="tag">bw_Bps</span></h3><canvas id="c-bw"></canvas></div>
-      <div class="chartcard"><h3>PC CPU <span class="u">%</span><span class="tag">pc_cpu_pct</span></h3><canvas id="c-cpu"></canvas></div>
-    </div>
-  </section>
-
-  <!-- 3 报警时间线 -->
-  <section id="tab-events" class="tab hide">
-    <table class="ev">
-      <thead>
-        <tr><th>时间 ts</th><th>节点</th><th>来源 src</th><th>事件 event</th><th>等级 buzzer_level</th><th>节奏 pattern_ms</th><th>备注</th></tr>
-      </thead>
-      <tbody id="evbody"></tbody>
-    </table>
-    <p class="footnote">
-      按 <code>ts</code> 排序展示（非到达顺序），落盘 <code>data/raw/events/&lt;YYYYMMDD&gt;.csv</code> 为 <code>ts</code> 升序（契约 3 §8 第 14 条）。
-      等级与节奏一一对应：危险 <code>1000/500</code> · 注意 <code>150/2850</code> · 拒绝 <code>80x2/400</code>，<b>不显示频率</b>（有源蜂鸣器无频率量）。
-    </p>
-  </section>
-</main>
+<!-- 视频放大 -->
+<div class="modal" id="modal">
+  <div class="box">
+    <div class="empty" id="modalBody"></div>
+    <div class="close" id="btnModalClose">✕</div>
+  </div>
+</div>
 
 <script src="/static/dash.js"></script>
 </body>

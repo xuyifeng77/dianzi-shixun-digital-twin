@@ -18,8 +18,9 @@
     data/mock/...                           假数据（--mock 或 mock_feed.py 默认都写这里）
 
 接口：
-    GET  /                  三页面（?tab=nodes|curves|events）
+    GET  /                  看板（四区：节点 / 画面 / 告警 / 指标；?zoom= / ?pane= 可深链）
     GET  /api/state         当前快照 JSON（页面每 1 s 拉一次）
+    GET  /api/cameras       四路摄像头登记与状态（页面每 5 s 拉一次）
     GET  /api/health        {"ok": true}
     POST /ingest            收帧：JSON（bridge 格式）或裸 ASCII 帧（@E,...）
 """
@@ -53,6 +54,7 @@ WARN_S = 6.0             # 6 s 无新 @E = 链路异常（3 帧）
 OFFLINE_S = 30.0         # 30 s = 离线
 WINDOW_S = 300.0         # 曲线保留 5 min
 MOCK_MODE = False        # --mock 时置 True，仅用于页面标注“假数据”
+SAVE_INFER = False       # --save-infer 时才把 infer 帧落盘（契约 4 §2 默认只暂存内存）
 
 # ---- 契约 3 §6.1 三级语义（D3 默认口径，见契约 3 §6.2 注）----
 LEVELS = {
@@ -71,6 +73,18 @@ NODE_IPS = {
     "milky-d": "192.168.5.12",   # 扩展位
 }
 IP_NODES = {v: k for k, v in NODE_IPS.items()}
+
+# ---- 摄像头登记（看板“四目”画面窗口用；与 /ingest 解耦）----
+# 视频走独立通道（RTSP/HLS），后端只负责告诉前端“有哪几路、属于谁、通道地址”。
+# state 语义：live=有流；pending=通道已配但还没拉到流；offline=节点未上报/未接入。
+# 现阶段没有真实流，全部按 pending/offline 渲染成占位，接上流后只改这里。
+CAMERAS = [
+    {"id": "CAM-01", "node": "milky-a", "label": "门口", "rtsp": "rtsp://192.168.5.9:8554/cam1"},
+    {"id": "CAM-02", "node": "milky-a", "label": "走廊", "rtsp": "rtsp://192.168.5.9:8554/cam2"},
+    {"id": "CAM-03", "node": "milky-b", "label": "工位", "rtsp": "rtsp://192.168.5.10:8554/cam1"},
+    {"id": "CAM-04", "node": "milky-b", "label": "门口", "rtsp": "rtsp://192.168.5.10:8554/cam2"},
+]
+CAMERA_LIVE_FPS = {}          # 接上真流后由采集端写入 {"CAM-01": 25.0}，这里只读
 
 # 旧名只作“输入别名”，落盘/展示一律用 milky-*（契约 3 §6 注）
 NODE_ALIAS = {
@@ -150,6 +164,8 @@ class Node:
         self.hb_dropped = 0                  # bridge 上报队列丢弃帧数
         self.hb_failed = 0                   # bridge POST 失败次数
         self.pattern_warn = 0                # 上报 pattern_ms 与契约不一致的次数
+        self.infer = None                    # 契约 4 §2 第 7 类 infer：只暂存，不落事件表
+        self.infer_series = deque(maxlen=300)  # (ts, count) 内存序列，给页面画人数曲线
 
     def seen(self, ts):
         if self.first_seen is None:
@@ -236,6 +252,47 @@ class Store:
 
     def _csv_file(self, day):
         return os.path.join(self._events_dir(), "%s.csv" % day)
+
+    def _infer_dir(self):
+        d = os.path.join(self.raw_dir, "infer")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def save_infer(self, ts, node, body):
+        """infer 帧落盘（**默认关闭**，`--save-infer` 才开）。
+
+        契约 4 §2 写的是"只暂存内存"，所以默认不落盘；要落盘需先由 A 改契约。
+        打开后与 env 同构：一行一帧，含 `ts_rx`，原样保留 body。
+        """
+        day = datetime.fromtimestamp(ts).strftime("%Y%m%d")
+        path = os.path.join(self._infer_dir(), "%s_%s.jsonl" % (node.name, day))
+        try:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"ts_rx": round(ts, 3), "node": node.name,
+                                    "raw": {k: v for k, v in body.items()
+                                            if k not in ("sim", "ts_pc")}},
+                                   ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as e:
+            print("[warn] infer 落盘失败：%s" % e)
+
+    def save_count(self, ts, node, raw_v, cum):
+        """`@C` 人次落盘（**默认关闭**，`--save-infer` 同开）。
+
+        B 的复核：光电侧 count 原来只在内存，实验二"视觉 vs 光电"逐 run 对照
+        没有可回溯的原始记录，只剩曲线截图，不可复算——所以和 infer 一起开关。
+        一行一帧：原始累计值 `count_raw`（板上 uint16，上电清零）+ 看板差分后的 `count`。
+        """
+        d = os.path.join(self.raw_dir, "count")
+        os.makedirs(d, exist_ok=True)
+        day = datetime.fromtimestamp(ts).strftime("%Y%m%d")
+        path = os.path.join(d, "%s_%s.jsonl" % (node.name, day))
+        try:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"ts_rx": round(ts, 3), "node": node.name,
+                                    "count_raw": raw_v, "count": cum},
+                                   ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as e:
+            print("[warn] count 落盘失败：%s" % e)
 
     def append_env(self, ts, node, body):
         """环境帧原样追加一行 JSONL：原始证据，只增不改（契约 3 §1）。"""
@@ -361,6 +418,8 @@ class Store:
                     else:
                         n.count += v - n.count_prev
                     n.count_prev = v
+                    if SAVE_INFER:
+                        self.save_count(ts, n, v, n.count)
                 return {"ok": True, "type": "count", "node": n.name, "count": n.count}
 
             if typ in ("door", "d"):
@@ -387,7 +446,23 @@ class Store:
                 if not ok:
                     self.emit(ts, n, "CARD", "deny", DENY_LEVEL[0], DENY_LEVEL[2],
                               "uid=%s" % uid)
-                return {"ok": True, "type": "rfid", "node": n.name, "ok": bool(ok)}
+                return {"ok": True, "type": "rfid", "node": n.name, "card_ok": bool(ok)}
+
+            if typ == "infer":
+                # 契约 4 §2 第 7 类：β 边缘推理结果，**只暂存内存、不落事件表**
+                # （capture_beta.py 在板上直接 POST，不经 bridge）。
+                # 12-01 按 B 的 D9 反馈：另存一条内存序列给页面画人数曲线；
+                # 落盘（raw/infer/*.jsonl）默认关闭，因为契约 4 §2 写的是"只暂存内存"，
+                # 要落盘得先由 A 改契约（见 共享/18 §5 第 5 条）。
+                n.seen(ts)
+                cnt = num(body.get("count"))
+                n.infer = {"count": cnt, "age_s": num(body.get("age_s")), "ts": ts}
+                if cnt is not None:
+                    n.infer_series.append((ts, int(cnt)))
+                if SAVE_INFER:
+                    self.save_infer(ts, n, body)
+                return {"ok": True, "type": "infer", "node": n.name, "stored": True,
+                        "saved": bool(SAVE_INFER)}
 
             if typ in ("link", "metric"):
                 n.seen(ts)
@@ -398,6 +473,37 @@ class Store:
             return {"ok": False, "error": "unknown type", "type": typ}
 
     # ---------- 快照 ----------
+    def cameras(self):
+        """四路画面的登记与状态。
+
+        只回答“有哪几路、属于哪个节点、是否在线、fps 多少”，不做任何解码/转发：
+        真正的流由采集端（RTSP→HLS/WebRTC）负责，看板只挂 <video>/<img>。
+        没有真流时状态一律 pending/offline，前端渲染为占位，不影响告警与曲线。
+        """
+        with self.lock:
+            now = time.time()
+            out = []
+            for c in CAMERAS:
+                n = self.nodes.get(c["node"])
+                if n is None:
+                    state = "offline"
+                else:
+                    st, age = n.status(now)
+                    state = "offline" if st == "off" else "pending"
+                fps = CAMERA_LIVE_FPS.get(c["id"], 0.0)
+                if fps:
+                    state = "live"
+                out.append({
+                    "id": c["id"],
+                    "node": c["node"],
+                    "label": c.get("label", ""),
+                    "rtsp": c.get("rtsp", ""),
+                    "state": state,
+                    "fps": round(float(fps), 1),
+                    "ts": None,          # 有真流时由采集端回填“帧时间戳”
+                })
+            return {"ok": True, "cameras": out, "window_s": WINDOW_S}
+
     def snapshot(self):
         with self.lock:
             now = time.time()
@@ -433,6 +539,8 @@ class Store:
                     "dropped": n.hb_dropped,
                     "post_failed": n.hb_failed,
                     "pattern_warn": n.pattern_warn,
+                    # 契约 4 §2 第 7 类：视觉人数（内存，不落表）
+                    "infer": n.infer,
                 })
             evs = sorted(self.events, key=lambda e: e["ts"], reverse=True)[:200]
             events = [{
@@ -448,7 +556,7 @@ class Store:
                 "pattern": e["pattern_ms"],
                 "note": e["note"],
             } for e in evs]
-            curves, links = {}, {}
+            curves, links, infer_series = {}, {}, {}
             lo = now - WINDOW_S
             for name, n in self.nodes.items():
                 pts = [p for p in n.series if p[0] >= lo]
@@ -465,6 +573,11 @@ class Store:
                     "lat": [p[1] for p in lp],
                     "bw": [p[2] for p in lp],
                     "cpu": [p[3] for p in lp],
+                }
+                ip = [p for p in n.infer_series if p[0] >= lo]
+                infer_series[name] = {
+                    "ts": [round(p[0], 3) for p in ip],
+                    "count": [p[1] for p in ip],
                 }
             online = sum(1 for x in nodes if x["status"] == "ok")
             alarm = sum(1 for x in nodes if x["lv"] >= 1)
@@ -483,6 +596,8 @@ class Store:
                 "events": events,
                 "curves": curves,
                 "links": links,
+                "infer_series": infer_series,
+                "save_infer": SAVE_INFER,
             }
 
 
@@ -550,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(os.path.join(HERE, "templates", "index.html"), "text/html; charset=utf-8")
         if p == "/api/state":
             return self._send(200, STORE.snapshot())
+        if p == "/api/cameras":
+            return self._send(200, STORE.cameras())
         if p == "/api/health":
             return self._send(200, {"ok": True, "ts": round(time.time(), 3)})
         if p.startswith("/static/"):
@@ -583,7 +700,10 @@ class Handler(BaseHTTPRequestHandler):
             res = STORE.ingest(body, ip)
         except Exception as e:
             return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
-        return self._send(200, res)
+        # B（12-01）指出：以前无论 ok 与否都回 200，客户端永远看不到被拒。
+        # 现在按契约 4 §2 的"受理/拒收"语义分开：ok=false → 400，body 仍是同一份 JSON。
+        code = 200 if res.get("ok") else 400
+        return self._send(code, res)
 
 
 def main():
@@ -593,13 +713,17 @@ def main():
     ap.add_argument("--data", default=DEFAULT_DATA,
                     help="数据根，默认 D/data；--mock 时自动改到 <data>/mock，不污染 raw/")
     ap.add_argument("--mock", action="store_true", help="同时启动内置假数据（写 data/mock/）")
+    ap.add_argument("--save-infer", action="store_true",
+                    help="实验期开：infer 落 raw/infer/、@C 人次落 raw/count/（默认关，"
+                         "契约 4 §2 写的是只暂存内存；日常跑不用开）")
     args = ap.parse_args()
 
-    global STORE
+    global STORE, SAVE_INFER
     if args.mock:
         # A 的复核意见第 5 条：mock 不能污染 raw/
         args.data = os.path.join(args.data, "mock")
     STORE = Store(args.data)
+    SAVE_INFER = bool(args.save_infer)
 
     if args.mock:
         import mock_feed
@@ -616,6 +740,8 @@ def main():
     print("[dash] 数据根 %s" % args.data)
     print("[dash] 事件表 %s" % os.path.join(args.data, "raw", "events"))
     print("[dash] 环境原始 %s" % os.path.join(args.data, "raw", "env"))
+    print("[dash] 实验期落盘 %s" % ("开 → " + os.path.join(args.data, "raw") + r"\{infer,count}"
+                                     if SAVE_INFER else "关（契约 4 §2 只暂存内存；实验期加 --save-infer）"))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
