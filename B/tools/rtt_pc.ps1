@@ -31,15 +31,32 @@ if ($ListCom) {
 }
 
 # ---- 选口：优先 CH340/Arduino 常见口，否则第一个 ----
+# 这台机器装过 com0com 虚拟串口（CNCA0/CNCB0、COM50/51），它们永远"打得开"但永远没有数据。
+# 所以不自动挑"第一个口"，只认 COM11；其余情况必须显式 -Com，避免白等。
+$VIRTUAL = @("CNCA0","CNCB0","COM50","COM51")
 if (-not $Com) {
     $ports = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
+    $real  = $ports | Where-Object { $VIRTUAL -notcontains $_ }
     if (-not $ports) {
         Write-Host "[FAIL] 没找到任何串口，检查 UNO 是否插上、驱动是否装" -ForegroundColor Red
         exit 1
     }
-    if ($ports -contains "COM11") { $Com = "COM11" }
-    else { $Com = $ports[0] }
-    Write-Host ("[info] 自动选口：{0}（可用 -Com 指定，-ListCom 查看全部）" -f $Com) -ForegroundColor Yellow
+    if ($real -contains "COM11") {
+        $Com = "COM11"
+        Write-Host "[info] 自动选口：COM11" -ForegroundColor Yellow
+    } else {
+        Write-Host "[STOP] 没找到 COM11，请显式指定 -Com。" -ForegroundColor Red
+        Write-Host ""
+        Write-Host "  当前串口：" -ForegroundColor Yellow
+        foreach ($p in $ports) {
+            $mark = if ($VIRTUAL -contains $p) { "  <- com0com 虚拟口，别选" } else { "" }
+            Write-Host ("    {0}{1}" -f $p, $mark)
+        }
+        Write-Host ""
+        Write-Host "  插上 UNO 后重跑 -ListCom，出现的新口就是它，然后：" -ForegroundColor Yellow
+        Write-Host "    powershell -NoProfile -ExecutionPolicy Bypass -File .\rtt_pc.ps1 -Com COMx -Count 20 -Raw"
+        exit 1
+    }
 }
 
 Write-Host ("[cfg] COM={0}  BAUD={1}  COUNT={2}  TIMEOUT={3}ms" -f $Com, $Baud, $Count, $TimeoutMs) -ForegroundColor Cyan
