@@ -113,11 +113,15 @@
   $("modal").addEventListener("click", function (e) { if (e.target === $("modal")) closeModal(); });
 
   function openCam(cam) {
+    var live = cam.state === "live" && cam.stream;
     $("modalBody").innerHTML =
-      '<div style="font-size:13px;color:#cfe4ff;font-weight:700">' + cam.id + " · " + cam.node + " · " + cam.label + "</div>" +
-      '<div style="margin-top:8px">等待视频流（RTSP 未接入）</div>' +
-      '<div style="font-size:11px;opacity:.7">通道 &nbsp;' + (cam.rtsp || "—") + " &nbsp;|&nbsp; " +
-      (cam.fps ? cam.fps.toFixed(1) + " fps" : "0.0 fps") + "</div>";
+      '<div style="font-size:13px;color:#cfe4ff;font-weight:700">' + esc(cam.id) + " · " + esc(cam.node) +
+      (cam.label ? " · " + esc(cam.label) : "") + "</div>" +
+      (live
+        ? '<img class="stream" src="' + esc(cam.stream) + '" alt="' + esc(cam.id) + '" style="max-width:86vw;max-height:74vh;margin-top:10px;border-radius:8px">'
+        : '<div style="margin-top:8px">等待视频流（通道未配置或无信号）</div>') +
+      '<div style="font-size:11px;opacity:.7;margin-top:8px">源 &nbsp;' + esc(cam.url || cam.rtsp || "—") +
+      " &nbsp;|&nbsp; " + (cam.fps ? cam.fps.toFixed(1) + " fps" : "0.0 fps") + "</div>";
     $("modal").classList.add("open");
   }
 
@@ -239,27 +243,40 @@
       return;
     }
     box.innerHTML = list.map(function (c) {
-      var live = c.state === "live";
+      var live = c.state === "live" && c.stream;
       var txt = live ? "" : (c.state === "pending"
         ? '<div class="empty"><span class="ic">▣</span>等待视频流</div>'
         : '<div class="empty"><span class="ic">▣</span>无信号<span style="display:block;font-size:10px;opacity:.7">节点未接入或通道未配置</span></div>');
+      var body = live
+        ? '<img class="stream" src="' + esc(c.stream) + '" alt="' + esc(c.id) + '">'
+        : txt;
       return '<div class="vt' + (live ? " live" : "") + '" data-cam="' + esc(c.id) + '">' +
-        '<div class="scan"></div>' +
+        (live ? "" : '<div class="scan"></div>') +
         '<div class="ov tl"><span class="cam">' + esc(c.id) + '</span><span class="meta">' +
         esc(c.node) + (c.label ? " · " + esc(c.label) : "") + "</span>" +
         (live ? '<span class="rec"><span class="dot"></span>REC</span>' : "") + "</div>" +
-        txt +
+        body +
         '<div class="ov br"><span class="meta">' + (c.ts || "—") + '</span>' +
         '<span class="fps' + (c.fps ? "" : " zero") + '">' + (c.fps ? c.fps.toFixed(1) : "0.0") + " fps</span></div>" +
         '<div class="zoom">⤢ 放大</div></div>';
     }).join("");
+    box.querySelectorAll("img.stream").forEach(function (im) {
+      im.addEventListener("error", function () {
+        var tile = im.parentNode;
+        im.remove();
+        tile.classList.remove("live");
+        tile.insertAdjacentHTML("beforeend",
+          '<div class="empty"><span class="ic">▣</span>取流失败<br>' +
+          '<span style="font-size:10px;opacity:.7">确认板子正在推流，或地址写错</span></div>');
+      });
+    });
     box.querySelectorAll(".vt").forEach(function (el) {
       el.addEventListener("click", function () {
         var c = camList.filter(function (x) { return x.id === el.dataset.cam; })[0];
         if (c) openCam(c);
       });
     });
-    $("cams-sub").textContent = list.length + " 路 · 点击放大";
+    $("cams-sub").textContent = list.length + " 路 · " + list.filter(function (c) { return c.state === "live"; }).length + " 路在线 · 点击放大";
   }
 
   /* ---------- 告警 ---------- */

@@ -155,6 +155,9 @@ body.zoom-on .card.zoom{opacity:1}
 .vt .zoom{position:absolute;right:8px;top:6px;opacity:0;transition:.15s;font-size:11px;color:#cfe4ff}
 .vt:hover .zoom{opacity:1}
 .vt.live::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 60% 40%,rgba(56,189,248,.07),transparent 60%)}
+/* 真画面：MJPEG 由 /stream/<ID> 直推，<img> 当图片流显示，不铺满会被拉伸变形 */
+.vt .stream{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#04070c;display:block}
+.vt.live{cursor:zoom-in}
 
 /* ---------- 告警 ---------- */
 .chips{display:flex;gap:6px;margin-right:auto;flex-wrap:nowrap;overflow:hidden}

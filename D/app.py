@@ -30,6 +30,8 @@ import argparse
 import csv
 import json
 import os
+import queue
+import subprocess
 import sys
 import threading
 import time
@@ -84,7 +86,55 @@ CAMERAS = [
     {"id": "CAM-03", "node": "milky-b", "label": "工位", "rtsp": "rtsp://192.168.5.10:8554/cam1"},
     {"id": "CAM-04", "node": "milky-b", "label": "门口", "rtsp": "rtsp://192.168.5.10:8554/cam2"},
 ]
-CAMERA_LIVE_FPS = {}          # 接上真流后由采集端写入 {"CAM-01": 25.0}，这里只读
+CAMERA_LIVE_FPS = {}          # 由 MjpegHub 回写 {"CAM-01": 8.0}，页面只读
+
+# ---- 画面通道：把“板子上的流”翻成浏览器能直接显示的东西 ----
+# 浏览器不会播 RTSP，所以这里做一层极薄的转封装：ffmpeg 把 rtsp/http/摄像头
+# 转成 MJPEG，由本进程按 multipart/x-mixed-replace 直接推给 <img>，前端不用任何播放器。
+# 配置优先级：--camera CAM-01=<url>  >  D/cameras.json  >  CAMERAS 里的 rtsp 字段。
+CAMERA_URLS = {}              # {"CAM-01": "rtsp://…"}，运行时填
+STREAM_MAX_CLIENTS = 4        # 每路最多同时几个 <img>（超了复用同一路 ffmpeg，不会多拉流）
+STREAM_FPS = 8                # 转 MJPEG 的帧率（看板用途，8 帧够，省板子 CPU）
+STREAM_WIDTH = 960            # 转码宽度；板子 640×480 时保持原样更省
+
+FFMPEG_CANDIDATES = [
+    os.environ.get("FFMPEG_BIN") or "",
+    os.path.join(ROOT, "tools", "ffmpeg.exe"),
+    r"C:\Users\rkqtt\Documents\deepseek-harness\default-workspace\work\ffmpeg\imageio_ffmpeg\binaries\ffmpeg-win-x86_64-v9.0.2.exe",
+]
+
+
+def find_ffmpeg():
+    for p in FFMPEG_CANDIDATES:
+        if p and os.path.isfile(p):
+            return p
+    from shutil import which
+    return which("ffmpeg") or ""
+
+
+def load_camera_urls():
+    """读 D/cameras.json（可选）与环境变量，决定每路画面的源地址。"""
+    cfg = {}
+    path = os.path.join(ROOT, "cameras.json")
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if isinstance(v, str):
+                        cfg[k] = v
+                    elif isinstance(v, dict) and v.get("url"):
+                        cfg[k] = v["url"]
+        except Exception as e:
+            print("[warn] cameras.json 解析失败：%s" % e, file=sys.stderr)
+    for c in CAMERAS:
+        env = os.environ.get(c["id"].replace("-", "_") + "_URL")
+        if env:
+            cfg[c["id"]] = env
+        # 注意：CAMERAS 里的 rtsp 只是“登记的默认地址”，不自动启用——
+        # 板子没开流时若自动当 live，页面会挂一个永远加载不出来的 <img>。
+    return cfg
 
 # 旧名只作“输入别名”，落盘/展示一律用 milky-*（契约 3 §6 注）
 NODE_ALIAS = {
@@ -194,6 +244,142 @@ class Node:
         if expected <= 0:
             return None
         return max(0.0, min(1.0, self.frames_rx / expected))
+
+
+class MjpegHub:
+    """每路画面一个 ffmpeg 子进程，把输出（multipart JPEG）广播给所有 <img>。
+
+    - 只在有人看的时候才拉流（没人看就退出，板子不白跑）；
+    - 同一路多个客户端共享一个 ffmpeg，不会把单板的 RTSP 会话打满；
+    - ffmpeg 输出本身就是 `--frame` 分隔的 multipart，这里原样透传，
+      所以不需要解码 JPEG、也不占 CPU。
+    """
+
+    BOUNDARY = b"frame"
+
+    def __init__(self, ffmpeg):
+        self.ffmpeg = ffmpeg
+        self.lock = threading.Lock()
+        self.procs = {}        # cam_id -> {"proc":Popen, "clients":[queue], "fps":..}
+        self.seq = {}          # cam_id -> 最近一帧的序号（用于 /api/cameras 的 fps/ts）
+
+    # ---- 供 /api/cameras 读 ----
+    def info(self, cam_id):
+        with self.lock:
+            st = self.procs.get(cam_id)
+            if not st:
+                return {"streaming": False, "fps": 0.0, "clients": 0}
+            return {"streaming": st["proc"].poll() is None,
+                    "fps": round(st.get("fps", 0.0), 1),
+                    "clients": len(st["clients"])}
+
+    def stop(self, cam_id):
+        with self.lock:
+            st = self.procs.pop(cam_id, None)
+        if st:
+            try:
+                st["proc"].kill()
+            except Exception:
+                pass
+
+    def stop_all(self):
+        for cid in list(self.procs):
+            self.stop(cid)
+
+    def _cmd(self, url):
+        ff = [self.ffmpeg, "-hide_banner", "-loglevel", "error"]
+        if url.lower().startswith("rtsp://"):
+            ff += ["-rtsp_transport", "tcp", "-stimeout", "5000000"]
+        ff += ["-i", url,
+               "-an", "-vf", "fps=%d,scale=min(%d\\,iw):-2" % (STREAM_FPS, STREAM_WIDTH),
+               "-q:v", "6", "-f", "mpjpeg", "-boundary_tag", self.BOUNDARY.decode(), "pipe:1"]
+        return ff
+
+    def open_stream(self, cam_id, url):
+        """返回 (generator_header_done,) 由 do_GET 直接写 socket；这里只负责挂客户端。"""
+        with self.lock:
+            st = self.procs.get(cam_id)
+            if st is None or st["proc"].poll() is not None:
+                if st:
+                    self.procs.pop(cam_id, None)
+                cmd = self._cmd(url)
+                try:
+                    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, bufsize=0)
+                except Exception as e:
+                    return None, "启动 ffmpeg 失败：%s" % e
+                st = {"proc": proc, "clients": [], "fps": 0.0, "url": url, "last": 0.0}
+                self.procs[cam_id] = st
+                threading.Thread(target=self._pump, args=(cam_id,), daemon=True).start()
+            q = queue.Queue(maxsize=8)
+            st["clients"].append(q)
+            if len(st["clients"]) > STREAM_MAX_CLIENTS:
+                try:
+                    st["clients"].remove(q)
+                except ValueError:
+                    pass
+                return None, "该路观看人数已满（%d）" % STREAM_MAX_CLIENTS
+        return q, None
+
+    def close_client(self, cam_id, q):
+        with self.lock:
+            st = self.procs.get(cam_id)
+            if not st:
+                return
+            try:
+                st["clients"].remove(q)
+            except ValueError:
+                pass
+            idle = not st["clients"]
+        if idle:
+            self.stop(cam_id)      # 没人看了就关掉，省板子
+
+    def _pump(self, cam_id):
+        with self.lock:
+            st = self.procs.get(cam_id)
+        if not st:
+            return
+        proc = st["proc"]
+        buf = b""
+        last = time.time()
+        frames = 0
+        while True:
+            chunk = proc.stdout.read(4096) if proc.stdout else b""
+            if not chunk:
+                break
+            buf += chunk
+            # 按 "--frame" 切帧：每帧原样广播，客户端拿到就是合法 multipart 段
+            while True:
+                i = buf.find(b"--" + self.BOUNDARY)
+                if i < 0:
+                    break
+                j = buf.find(b"--" + self.BOUNDARY, i + 4)
+                if j < 0:
+                    buf = buf[i:]
+                    break
+                seg = buf[i:j]
+                buf = buf[j:]
+                now = time.time()
+                frames += 1
+                if now - last >= 2.0:
+                    st["fps"] = frames / (now - last)
+                    frames = 0
+                    last = now
+                with self.lock:
+                    clients = list(st["clients"])
+                for q in clients:
+                    try:
+                        q.put_nowait(seg)
+                    except queue.Full:
+                        pass
+        err = b""
+        try:
+            err = proc.stderr.read() or b""
+        except Exception:
+            pass
+        tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] if err else []
+        if tail:
+            print("[warn] %s 取流结束：%s" % (cam_id, tail[0]), file=sys.stderr)
 
 
 class Store:
@@ -490,7 +676,11 @@ class Store:
                 else:
                     st, age = n.status(now)
                     state = "offline" if st == "off" else "pending"
-                fps = CAMERA_LIVE_FPS.get(c["id"], 0.0)
+                url = CAMERA_URLS.get(c["id"], "")
+                hub = HUB.info(c["id"]) if HUB else {"streaming": False, "fps": 0.0, "clients": 0}
+                fps = hub.get("fps") or CAMERA_LIVE_FPS.get(c["id"], 0.0)
+                if url:
+                    state = "live"            # 有源地址即可播；真断流由 <img> 的 onerror 兜
                 if fps:
                     state = "live"
                 out.append({
@@ -498,11 +688,15 @@ class Store:
                     "node": c["node"],
                     "label": c.get("label", ""),
                     "rtsp": c.get("rtsp", ""),
+                    "url": url,
+                    "stream": ("/stream/" + c["id"]) if url else "",
                     "state": state,
-                    "fps": round(float(fps), 1),
+                    "fps": round(float(fps or 0), 1),
+                    "clients": hub.get("clients", 0),
                     "ts": None,          # 有真流时由采集端回填“帧时间戳”
                 })
-            return {"ok": True, "cameras": out, "window_s": WINDOW_S}
+            return {"ok": True, "cameras": out, "window_s": WINDOW_S,
+                    "ffmpeg": bool(FFMPEG_BIN)}
 
     def snapshot(self):
         with self.lock:
@@ -602,6 +796,8 @@ class Store:
 
 
 STORE = Store(DEFAULT_DATA)
+FFMPEG_BIN = ""            # main() 里探测；空表示没有 ffmpeg，画面只能是占位
+HUB = None                 # MjpegHub 实例
 
 
 def frame_to_body(line, node=None):
@@ -667,6 +863,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, STORE.snapshot())
         if p == "/api/cameras":
             return self._send(200, STORE.cameras())
+        if p.startswith("/stream/"):
+            return self._stream(os.path.basename(p))
         if p == "/api/health":
             return self._send(200, {"ok": True, "ts": round(time.time(), 3)})
         if p.startswith("/static/"):
@@ -676,6 +874,39 @@ class Handler(BaseHTTPRequestHandler):
                 ext, "application/octet-stream")
             return self._file(os.path.join(HERE, "static", name), ctype)
         return self._send(404, {"ok": False, "error": "not found"})
+
+    def _stream(self, cam_id):
+        """把一路画面按 multipart/x-mixed-replace 推给浏览器（<img> 直接当图片流显示）。"""
+        url = CAMERA_URLS.get(cam_id)
+        if not url:
+            return self._send(404, {"ok": False, "error": "该路未配置画面地址（用 --camera %s=<url>）" % cam_id})
+        if not HUB or not FFMPEG_BIN:
+            return self._send(503, {"ok": False, "error": "本机没有 ffmpeg，无法转 MJPEG；装一个或 --ffmpeg 指定"})
+        q, err = HUB.open_stream(cam_id, url)
+        if err:
+            return self._send(503, {"ok": False, "error": err})
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=%s" % MjpegHub.BOUNDARY.decode())
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"--" + MjpegHub.BOUNDARY + b"\r\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    seg = q.get(timeout=15)
+                except queue.Empty:
+                    break
+                self.wfile.write(seg)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            pass
+        finally:
+            HUB.close_client(cam_id, q)
 
     def do_POST(self):
         if urlparse(self.path).path != "/ingest":
@@ -716,14 +947,30 @@ def main():
     ap.add_argument("--save-infer", action="store_true",
                     help="实验期开：infer 落 raw/infer/、@C 人次落 raw/count/（默认关，"
                          "契约 4 §2 写的是只暂存内存；日常跑不用开）")
+    ap.add_argument("--camera", action="append", default=[], metavar="ID=URL",
+                    help="登记一路画面源，可重复：--camera CAM-01=rtsp://192.168.5.9:8554/cam1 "
+                         "（也支持 http://…mjpg 或 http://…snapshot.jpg）")
+    ap.add_argument("--ffmpeg", default="", help="ffmpeg 可执行文件路径；默认自动找")
     args = ap.parse_args()
 
-    global STORE, SAVE_INFER
+    global STORE, SAVE_INFER, FFMPEG_BIN, HUB, CAMERA_URLS
     if args.mock:
         # A 的复核意见第 5 条：mock 不能污染 raw/
         args.data = os.path.join(args.data, "mock")
     STORE = Store(args.data)
     SAVE_INFER = bool(args.save_infer)
+
+    # ---- 画面通道 ----
+    CAMERA_URLS = load_camera_urls()
+    for item in args.camera:
+        if "=" not in item:
+            print("[warn] --camera 需要 ID=URL，忽略：%s" % item, file=sys.stderr)
+            continue
+        cid, url = item.split("=", 1)
+        CAMERA_URLS[cid.strip()] = url.strip()
+    FFMPEG_BIN = args.ffmpeg or find_ffmpeg()
+    if FFMPEG_BIN:
+        HUB = MjpegHub(FFMPEG_BIN)
 
     if args.mock:
         import mock_feed
@@ -742,10 +989,16 @@ def main():
     print("[dash] 环境原始 %s" % os.path.join(args.data, "raw", "env"))
     print("[dash] 实验期落盘 %s" % ("开 → " + os.path.join(args.data, "raw") + r"\{infer,count}"
                                      if SAVE_INFER else "关（契约 4 §2 只暂存内存；实验期加 --save-infer）"))
+    srcs = ", ".join("%s=%s" % (k, v) for k, v in CAMERA_URLS.items()) or "无（全部渲染占位）"
+    print("[dash] 画面源 %s" % srcs)
+    print("[dash] ffmpeg %s" % (FFMPEG_BIN or "未找到 → /stream 不可用，画面保持占位"))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n[dash] bye")
+    finally:
+        if HUB:
+            HUB.stop_all()
 
 
 if __name__ == "__main__":

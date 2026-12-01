@@ -194,3 +194,52 @@ stderr:[warn] alias nodeA -> milky-a（落盘用 milky-*，桥接侧 NODE 应改
 | `infer` | 契约 4 新增（B 已出 208 条真样本，只有这一类） | 暂存内存，D5 接契约 4 时再定落表 |
 
 > `ts` 用**看板收到时刻** `ts_rx`；节点 `ts` 只存 `ts_node`/`skew_s` 作诊断（契约 3 §0 v1.1d）。
+
+## 九、接一路真实画面（12-01 晚加，milkv-a 单路）
+
+看板不自己播 RTSP。链路是：**板子出流 → PC 上的 ffmpeg 转封装 → 本进程按 MJPEG 推给 `<img>`**。
+浏览器端零依赖（不需要 hls.js / WebRTC），代价是约 0.3–0.5 s 延迟，对监控看板够用。
+
+### 9.1 怎么开
+
+```powershell
+# 方式一：命令行登记（推荐，改完即生效）
+python app.py --data data --port 8000 --camera CAM-01=http://192.168.5.9:8080/cam1
+
+# 方式二：写进 D/cameras.json（可重复启动）
+{ "CAM-01": "http://192.168.5.9:8080/cam1" }
+
+# 方式三：环境变量
+$env:CAM_01_URL = "rtsp://192.168.5.9:8554/cam1"
+```
+
+支持三种源，ffmpeg 都能吃：`rtsp://`、`http://…`（MJPEG 流）、`http://…jpg`（单图，会按帧率重取）。
+**没配源的通道保持占位**，不会挂一个永远转圈的黑框。
+
+### 9.2 前端表现
+
+- 有源的通道：`state=live`，瓦片直接显示 `<img src="/stream/CAM-01">`，右上角 `REC` 呼吸点；
+- 取流失败：瓦片自动退回"取流失败"占位，不阻塞其它三路；
+- 点瓦片放大：弹窗里同一路再挂一份流（浏览器会复用同一条 HTTP 连接）；
+- `/api/cameras` 会多返回 `url` / `stream` / `clients` / `ffmpeg` 四个字段，`ffmpeg=false` 说明本机没找到 ffmpeg。
+
+### 9.3 资源与并发
+
+- **同一个通道只有一个 ffmpeg 进程**，多个浏览器窗口共享，不会把板子的会话打满；
+- 没人看时自动退出（省板子 CPU）；`STREAM_FPS=8`、`STREAM_WIDTH=960`，要清楚点改 `app.py` 顶部这两个常量；
+- 每路最多 4 个并发 `<img>`（`STREAM_MAX_CLIENTS`），超了返回 503。
+
+### 9.4 板子那边要出什么
+
+只要能做到"**一个 URL 能持续吐 MJPEG**"就行，两种常见做法：
+
+```sh
+# A. 板子有 /dev/video0 且带 ffmpeg：直接当单连接 HTTP 服务器
+ffmpeg -f v4l2 -i /dev/video0 -vf fps=8,scale=640:-2 -q:v 6 \
+       -f mpjpeg -listen 1 http://0.0.0.0:8080/cam1
+
+# B. 板子已经有 RTSP（如 rtsp-simple-server / 厂商 SDK）
+#    不用改，直接 --camera CAM-01=rtsp://192.168.5.9:8554/cam1
+```
+
+> 板子只在**有人看的时候**才被拉流：先开看板，再开 ffmpeg 那条命令即可（`-listen 1` 是阻塞等待连接）。
