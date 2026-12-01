@@ -218,3 +218,67 @@ Windows 应用商店占位符（`WindowsApps\python.exe`，不执行任何代码
 1. 看板代码没问题，**装上 Python 就能跑**；`duo_bridge_v1_5.2` 的 7 类帧形状与它完全对得上。
 2. `D/tools/clean.py`（14 条校验）在仓库里没找到，这是 D6 的交付物；
    建议在真流接入后立刻用它跑一遍 `raw/`，否则"14 条校验"仍停留在文档层面。
+
+
+---
+
+## 十一、跨岗发现：D 的看板（app.py）不处理 `infer` 帧（2026-12-01）
+
+### 现象
+
+板子按 `DASH_URL=http://192.168.137.1:8000/ingest NODE=milky-a` 跑 `capture_beta.py`，
+日志里**没有任何 `[post]` 报错**，但看板侧：
+
+- `D/data/raw/env/` 与 `raw/events/` 里没有新文件
+- `/api/state`：`online=0`、`total=1`、`curves.prob` 为空
+- 页面数据不动
+
+### 定位（同一时刻对同一看板交替 POST）
+
+```
+POST {"type":"infer","node":"milky-a",...}
+  -> HTTP 200  {"ok": false, "error": "unknown type", "type": "infer"}
+
+POST {"type":"env","node":"milky-a",...}
+  -> HTTP 200  {"ok": true, "type": "env", "node": "milky-a"}
+```
+
+`D/app.py` 的 `Store.ingest()` 只实现这几个分支：
+
+```
+heartbeat | env | alarm | count | door | rfid(card) | link(metric)
+```
+
+**没有 `infer`**，落到末尾 `return {"ok": False, "error": "unknown type", "type": typ}`。
+而 `do_POST()` 无论 ok 与否都 `_send(200, res)`，**所以客户端看不到失败**。
+
+### 影响
+
+| 影响面 | 说明 |
+|---|---|
+| 契约 4 | `infer` 是 7 类消息之一，看板未实现 → 契约与实现不一致 |
+| β 架构的核心产出 | 「视觉人数」进不了看板，三页里看不到人数曲线 |
+| 实验二 | 视觉计数 vs 光电真值的对照需要两边都落表，缺一半 |
+| `D/README-看板.md` | 写着「`/ingest` 已按 duo_bridge_v1_5.py 收帧形状实测通过（…/infer）」，与实际不符 |
+
+### B 侧已做的保护（提交随本次）
+
+`B/capture_beta.py` 的 `post()` 现在会**解析响应体**，遇到 `{"ok": false}` 打一次：
+
+```
+[reject] 看板拒绝 type='infer'：unknown type（同类只提示一次）
+```
+
+> 之前只看 HTTP 状态码，会把「被静默丢弃」当成成功——这是本次能迅速定位的关键。
+
+### 建议 D 侧的改法（三处）
+
+1. `Store.ingest()` 加 `infer` 分支：更新节点最近人数与 `age_s`，写曲线（可不落 `raw/env`，
+   建议另存 `raw/infer/<node>_<date>.jsonl` 或在 `raw/env` 同构存放，口径由 D 定）。
+2. `do_POST()` 对 `ok=false` 返回 **4xx**（如 400），否则客户端永远不知道被拒。
+3. 更正 `D/README-看板.md` 里「infer 已实测通过」的表述。
+
+### 备注
+
+`count`（U 型光电）是**能进看板**的（走 UNO → bridge → `/ingest`），
+所以「实验二的真值侧」没问题，缺的是「视觉侧」的落表。
