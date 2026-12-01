@@ -1,38 +1,7 @@
-# PC 看板（v2 运维视图）
+# PC 看板（D3 mock 版）
 
-<<<<<<< Updated upstream
 > 验收物：节点状态 / 实时曲线 / 报警时间线 三页 + 4 张截图 + 交接卡。
 > 现状：**D3 用 mock 数据跑通；`/ingest` 已按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
-=======
-> **12-01 晚 v2 改版**：首页从"三页签"改为**一屏四区**（左上节点 / 右上四路画面 / 左下告警 / 右下指标），
-> 原来三页签保留为右下面板的切换（节点状态 / 实时曲线 / 报警时间线）。
-> 新增三件：**每个窗口可拖动分隔线改变大小**、**每个窗口可单窗放大（⤢ / Esc 还原）**、**`/api/cameras` 四路画面登记**。
-> 数据契约没动：仍是 `GET /api/state` + `POST /ingest`，字段名、阈值（6 s / 30 s）、落盘目录全部照旧。
-
-## 零、v2 界面怎么用
-
-| 操作 | 做法 | 说明 |
-|---|---|---|
-| 改分栏比例 | 拖中间竖线/横线 | 双击分隔线复位；比例存 `localStorage`，刷新还在 |
-| 放大某个窗口 | 卡片右上角 `⤢` | 再点一次或按 **Esc** 还原；`?zoom=card-cams` 可深链 |
-| 切右下面板 | 节点状态 / 实时曲线 / 报警时间线 | 与旧三页等价；`?pane=pane-timeline` 可深链 |
-| 只看一个节点 | 顶栏下拉 | 同时过滤节点卡、画面、指标曲线 |
-| 筛选告警 | 告警卡上的等级胶囊 | 全部 / 危险 / 注意 / 拒绝 / 解除，胶囊上带条数 |
-| 字段含义 | 指标名悬停 | 全部说明收在右侧 `?` 抽屉里，不常驻占地方 |
-| 点告警定位 | 点告警行 | 自动切到"报警时间线"并高亮对应行 |
-
-**四路画面是占位**：`app.py` 的 `CAMERAS` 里登记 4 路（`milky-a` 门口/走廊、`milky-b` 工位/门口），
-`/api/cameras` 只回答"有哪几路、属于谁、什么状态、多少 fps"，**不解码不转发**。
-没接流时状态是 `pending`（等待视频流）或 `offline`（节点未接入），占位不影响告警与曲线——视频通道与 `/ingest` 完全解耦。
-接上真流时：采集端（RTSP→HLS/WebRTC）负责出流，把 fps 写进 `CAMERA_LIVE_FPS`，前端把占位换成 `<video>` 即可。
-
-## 一、怎么起（两个窗口 · A 复核第 5 条）
-
-> 验收物：四区一屏（节点 / 画面 / 告警 / 指标）+ 三页签切换 + 窗口可拖动可放大 + 4 张截图 + 交接卡。
-> 现状：**D3 用 mock 数据跑通；`/ingest` 按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer 七类）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
->
-> ⚠️ **12-01 更正（B 反馈 D9 后改的）**：11-30 及更早的 `app.py` **确实没有 `infer` 分支**——那时的实现在 `Store.ingest()` 末尾统一回 `{"ok": false, "error": "unknown type"}`，而 `do_POST()` 无论成败都回 HTTP 200，所以板子侧看不到拒收、β 的视觉人数进不了看板。现在两点都改了：①`infer` 真被接收（`store.infer` + 内存序列 `infer_series`，节点卡出"视觉人数"、曲线页出"视觉人数（β 推理）"图）；②**被拒的帧一律回 HTTP 400**（`ok=false` → 400），客户端能立刻发现。B 的 `capture_beta.py` 已按响应体打 `[reject]`。
->>>>>>> Stashed changes
 
 ## 一、怎么起（两个窗口 · A 复核第 5 条）
 
@@ -125,11 +94,7 @@ curl http://127.0.0.1:8000/api/health
 | `templates/index.html` | 单页骨架：总览条 + 三页签 + 6 个 canvas + 事件表 |
 | `static/style.css` | 深色主题 |
 | `static/dash.js` | 无框架、无 CDN、断网可用；每秒 fetch `/api/state`；canvas 自绘 |
-<<<<<<< Updated upstream
 | `screenshots` | 4 张截图放在 **D 根**（`01-节点状态.png`、`02-实时曲线-环境.png`、`03-实时曲线-链路.png`、`04-报警时间线.png`）。⚠ 现有 4 张是 11-26 早版（页面显示 `nodeA .7`/`nodeB .8`），**节点名统一为 `milky-a…d` 后需重拍**（D 待办 D-6） |
-=======
-| 截图 | 4 张放在 **D 根**：`01-总览.png`（四区一屏）、`02-实时曲线.png`（放大右下面板）、`03-报警时间线.png`（时间线表）、`04-单窗放大.png`（放大四路画面）。均为 **12-01 v2 界面**、`milky-a .9` / `milky-b .10`、`--mock` 数据 |
->>>>>>> Stashed changes
 
 ## 七、D6 接真流只改三处
 
@@ -194,52 +159,3 @@ stderr:[warn] alias nodeA -> milky-a（落盘用 milky-*，桥接侧 NODE 应改
 | `infer` | 契约 4 新增（B 已出 208 条真样本，只有这一类） | 暂存内存，D5 接契约 4 时再定落表 |
 
 > `ts` 用**看板收到时刻** `ts_rx`；节点 `ts` 只存 `ts_node`/`skew_s` 作诊断（契约 3 §0 v1.1d）。
-
-## 九、接一路真实画面（12-01 晚加，milkv-a 单路）
-
-看板不自己播 RTSP。链路是：**板子出流 → PC 上的 ffmpeg 转封装 → 本进程按 MJPEG 推给 `<img>`**。
-浏览器端零依赖（不需要 hls.js / WebRTC），代价是约 0.3–0.5 s 延迟，对监控看板够用。
-
-### 9.1 怎么开
-
-```powershell
-# 方式一：命令行登记（推荐，改完即生效）
-python app.py --data data --port 8000 --camera CAM-01=http://192.168.5.9:8080/cam1
-
-# 方式二：写进 D/cameras.json（可重复启动）
-{ "CAM-01": "http://192.168.5.9:8080/cam1" }
-
-# 方式三：环境变量
-$env:CAM_01_URL = "rtsp://192.168.5.9:8554/cam1"
-```
-
-支持三种源，ffmpeg 都能吃：`rtsp://`、`http://…`（MJPEG 流）、`http://…jpg`（单图，会按帧率重取）。
-**没配源的通道保持占位**，不会挂一个永远转圈的黑框。
-
-### 9.2 前端表现
-
-- 有源的通道：`state=live`，瓦片直接显示 `<img src="/stream/CAM-01">`，右上角 `REC` 呼吸点；
-- 取流失败：瓦片自动退回"取流失败"占位，不阻塞其它三路；
-- 点瓦片放大：弹窗里同一路再挂一份流（浏览器会复用同一条 HTTP 连接）；
-- `/api/cameras` 会多返回 `url` / `stream` / `clients` / `ffmpeg` 四个字段，`ffmpeg=false` 说明本机没找到 ffmpeg。
-
-### 9.3 资源与并发
-
-- **同一个通道只有一个 ffmpeg 进程**，多个浏览器窗口共享，不会把板子的会话打满；
-- 没人看时自动退出（省板子 CPU）；`STREAM_FPS=8`、`STREAM_WIDTH=960`，要清楚点改 `app.py` 顶部这两个常量；
-- 每路最多 4 个并发 `<img>`（`STREAM_MAX_CLIENTS`），超了返回 503。
-
-### 9.4 板子那边要出什么
-
-只要能做到"**一个 URL 能持续吐 MJPEG**"就行，两种常见做法：
-
-```sh
-# A. 板子有 /dev/video0 且带 ffmpeg：直接当单连接 HTTP 服务器
-ffmpeg -f v4l2 -i /dev/video0 -vf fps=8,scale=640:-2 -q:v 6 \
-       -f mpjpeg -listen 1 http://0.0.0.0:8080/cam1
-
-# B. 板子已经有 RTSP（如 rtsp-simple-server / 厂商 SDK）
-#    不用改，直接 --camera CAM-01=rtsp://192.168.5.9:8554/cam1
-```
-
-> 板子只在**有人看的时候**才被拉流：先开看板，再开 ffmpeg 那条命令即可（`-listen 1` 是阻塞等待连接）。

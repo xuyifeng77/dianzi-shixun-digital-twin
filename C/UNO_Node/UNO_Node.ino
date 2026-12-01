@@ -19,6 +19,7 @@
  *      把静态占用从 70% 压到 61%，给栈和后续功能留余量（附录 A.6 实测）
  *   ⑩ pcfRead()：切通道后等 2 ms + 连读 3 次取中位数。未加时四路模拟互相串值
  *      （5 帧里 1 帧整组错位），导致 smoke 误报 @A,1,SMOKE。帧格式与时序不变。
+ *   ⑪ DS18B20 掉线自恢复：温度仍为 nan 时每 5 s 重扫总线，插紧后自动恢复，免重启。
  *
  * ---------------------------------------------------------------------
  * 定位：UNO 提供"物理事实"（环境感知 / 门禁执行 / 本地安全联锁），
@@ -121,6 +122,7 @@ uint8_t  alarmLevel = 0;                 /* 0 正常 / 1 注意 / 2 危险 */
 bool     muted = false, demoMode = false, lockOpen = false;
 uint32_t lockUntil = 0, bootAt = 0;
 uint32_t tSample = 0, tJudge = 0, tReport = 0, tLcd = 0, tBuzz = 0;
+uint32_t tRescan = 0;                    /* ⑪ DS18B20 重扫计时 */
 bool     photoPrev = false;
 uint32_t tPhoto = 0, denyUntil = 0, denyStart = 0;
 uint32_t lastRxAt = 0;                   /* 最近一次收到合法帧的时刻（LINK 看护） */
@@ -187,6 +189,14 @@ void sampleSensors() {
   env.light = pcfRead(2);                /* AIN2 光敏 */
   env.sound = pcfRead(3);                /* AIN3 声音 */
 
+  /* ⑪ DS18B20 掉线自恢复：上电瞬间若没扫到设备（接触不良最常见），
+     getTempCByIndex 会一直返回 -127，温度就永久是 nan。
+     这里每 5 s 重扫一次总线，把线插紧后能自动恢复，不用重启。 */
+  if (isnan(env.temp) && (millis() - tRescan > 5000)) {
+    tRescan = millis();
+    ds18.begin();
+    ds18.setResolution(9);
+  }
   float t = ds18.getTempCByIndex(0);     /* 9 位分辨率，阻塞约 94ms，可接受 */
   if (t > -50 && t < 125) env.temp = t;
 
