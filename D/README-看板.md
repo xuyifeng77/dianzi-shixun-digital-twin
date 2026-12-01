@@ -158,6 +158,24 @@ stderr:[warn] alias nodeA -> milky-a（落盘用 milky-*，桥接侧 NODE 应改
 | `count` | `passes`（累计人次，uint16 上电清零） | 差分成本组人次；回退判重启 |
 | `door` | `open` 0/1 | 只更新状态页，不落事件表 |
 | `rfid` | `uid` `ok`；失败时附 `buzzer_level:"deny"` `pattern_ms:"80/120"` | `ok=false` 落 `deny`；**`pattern_ms` 一律按契约 `80x2/400` 落表**，与上报不符时计 `pattern_warn` |
-| `infer` | `count`（视觉人数，可为 `null`）`age_s` `ts` | 更新节点卡"视觉人数"+ 内存序列（300 点，曲线页第 4 张图）；**默认不落表**（契约 4 §2 是"只暂存内存"），要留档加 `--save-infer` → `data/raw/infer/<node>_<YYYYMMDD>.jsonl` |
+| `infer` | `count`（视觉人数，可为 `null`）`age_s` `ts` | 更新节点卡"视觉人数"+ 内存序列（300 点，曲线页第 4 张图）；**默认不落表**（契约 4 §2 是"只暂存内存"） |
 
 > `ts` 用**看板收到时刻** `ts_rx`；节点 `ts` 只存 `ts_node`/`skew_s` 作诊断（契约 3 §0 v1.1d）。
+
+### 实验期开关：`--save-infer`
+
+日常跑不加；**做实验（尤其实验二）必须加**：
+
+```
+python app.py --data ../data --port 8000 --save-infer
+```
+
+打开后多两个原始证据文件（只增不改，与 `raw/env/` 同构）：
+
+| 文件 | 内容 | 为什么要有 |
+|---|---|---|
+| `data/raw/infer/<node>_<YYYYMMDD>.jsonl` | 一行一帧 `{"ts_rx","node","raw":{...infer...}}` | 视觉人数**原来只在内存**，实验完只剩曲线截图，没法逐 run 复算 |
+| `data/raw/count/<node>_<YYYYMMDD>.jsonl` | 一行一帧 `{"ts_rx","node","count_raw","count"}`，`count_raw` 是板上 uint16 累计值、`count` 是差分后人次 | 光电侧 `@C` 同样只在内存，实验二"视觉 vs 光电"缺可回溯的对照基准 |
+
+> 这是 B 在 D9 复核里提的：两边都要有可回溯原始记录，否则 `bw/计数` 这类数不可复算。
+> 契约 4 §2 现在写的是 infer"只暂存内存"，**默认值仍按契约（关）**；是否把"实验期落盘"写进契约由 A 定（见 `共享/18 §5` 第 7 条）。

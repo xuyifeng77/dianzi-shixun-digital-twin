@@ -262,6 +262,25 @@ class Store:
         except OSError as e:
             print("[warn] infer 落盘失败：%s" % e)
 
+    def save_count(self, ts, node, raw_v, cum):
+        """`@C` 人次落盘（**默认关闭**，`--save-infer` 同开）。
+
+        B 的复核：光电侧 count 原来只在内存，实验二"视觉 vs 光电"逐 run 对照
+        没有可回溯的原始记录，只剩曲线截图，不可复算——所以和 infer 一起开关。
+        一行一帧：原始累计值 `count_raw`（板上 uint16，上电清零）+ 看板差分后的 `count`。
+        """
+        d = os.path.join(self.raw_dir, "count")
+        os.makedirs(d, exist_ok=True)
+        day = datetime.fromtimestamp(ts).strftime("%Y%m%d")
+        path = os.path.join(d, "%s_%s.jsonl" % (node.name, day))
+        try:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"ts_rx": round(ts, 3), "node": node.name,
+                                    "count_raw": raw_v, "count": cum},
+                                   ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as e:
+            print("[warn] count 落盘失败：%s" % e)
+
     def append_env(self, ts, node, body):
         """环境帧原样追加一行 JSONL：原始证据，只增不改（契约 3 §1）。"""
         day = datetime.fromtimestamp(ts).strftime("%Y%m%d")
@@ -386,6 +405,8 @@ class Store:
                     else:
                         n.count += v - n.count_prev
                     n.count_prev = v
+                    if SAVE_INFER:
+                        self.save_count(ts, n, v, n.count)
                 return {"ok": True, "type": "count", "node": n.name, "count": n.count}
 
             if typ in ("door", "d"):
@@ -647,7 +668,8 @@ def main():
                     help="数据根，默认 D/data；--mock 时自动改到 <data>/mock，不污染 raw/")
     ap.add_argument("--mock", action="store_true", help="同时启动内置假数据（写 data/mock/）")
     ap.add_argument("--save-infer", action="store_true",
-                    help="把 infer 帧也落盘到 raw/infer/（默认关：契约 4 §2 写的是只暂存内存）")
+                    help="实验期开：infer 落 raw/infer/、@C 人次落 raw/count/（默认关，"
+                         "契约 4 §2 写的是只暂存内存；日常跑不用开）")
     args = ap.parse_args()
 
     global STORE, SAVE_INFER
@@ -672,8 +694,8 @@ def main():
     print("[dash] 数据根 %s" % args.data)
     print("[dash] 事件表 %s" % os.path.join(args.data, "raw", "events"))
     print("[dash] 环境原始 %s" % os.path.join(args.data, "raw", "env"))
-    print("[dash] infer 落盘 %s" % ("开 → " + os.path.join(args.data, "raw", "infer")
-                                    if SAVE_INFER else "关（契约 4 §2 只暂存内存；需要时加 --save-infer）"))
+    print("[dash] 实验期落盘 %s" % ("开 → " + os.path.join(args.data, "raw") + r"\{infer,count}"
+                                     if SAVE_INFER else "关（契约 4 §2 只暂存内存；实验期加 --save-infer）"))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

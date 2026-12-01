@@ -116,6 +116,10 @@ python mock_feed.py                          # 窗口 2：假数据 POST 到 127
 | 真流 | `DASH_URL=http://192.168.5.20:8000/ingest NODE=milky-a python3 duo_bridge_v1_5.py`（`DASH_URL` 必须显式传，v1.5 默认是 `.5`；`NODE` 用 `milky-*`） |
 | 监听判定 | 6 s 无新 `@E` = 链路异常（黄）；30 s = 离线（灰）；两者都来自"最后一帧到达时刻"，不看 `@Q` |
 | 落盘 | 事件 `data/raw/events/<YYYYMMDD>.csv`（7 列、按 `ts` 升序）；环境 `data/raw/env/<hostname>_<YYYYMMDD>.jsonl`（原始 JSON，一行一帧） |
+| 实验期附加落盘 | 加 `--save-infer` 时**另**写 `data/raw/infer/<hostname>_<YYYYMMDD>.jsonl`（视觉人数，一行一帧）与 `data/raw/count/<hostname>_<YYYYMMDD>.jsonl`（`@C` 人次，`count_raw` + 差分后 `count`）。**日常不产生这两个目录**；实验二"视觉 vs 光电"必须有这两份原始记录才能逐 run 复算，故实验期默认开 |
+
+> 实验期附加落盘是 v1.1f 内注（12-01，B 的 D9 复核提出；只增目录、不动列名/量纲/边界，不升版、不触发重签）。
+> 与之相关的一条契约悬案：契约 4 §2 目前写 infer"只暂存内存"，与"实验期落盘"并存的方式（默认关 + 实验期显式开关）待 A 在契约 4 里补一句，见 `共享/18 §5` 第 7 条。
 
 > 只听真流时**不要**并跑 mock；实验采集期间 `raw/` 里出现 `mock` 字样即作废该段数据。
 
