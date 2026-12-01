@@ -1,9 +1,5 @@
 # PC 看板（v2 运维视图）
 
-<<<<<<< Updated upstream
-> 验收物：节点状态 / 实时曲线 / 报警时间线 三页 + 4 张截图 + 交接卡。
-> 现状：**D3 用 mock 数据跑通；`/ingest` 已按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
-=======
 > **12-01 晚 v2 改版**：首页从"三页签"改为**一屏四区**（左上节点 / 右上四路画面 / 左下告警 / 右下指标），
 > 原来三页签保留为右下面板的切换（节点状态 / 实时曲线 / 报警时间线）。
 > 新增三件：**每个窗口可拖动分隔线改变大小**、**每个窗口可单窗放大（⤢ / Esc 还原）**、**`/api/cameras` 四路画面登记**。
@@ -32,9 +28,6 @@
 > 现状：**D3 用 mock 数据跑通；`/ingest` 按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer 七类）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
 >
 > ⚠️ **12-01 更正（B 反馈 D9 后改的）**：11-30 及更早的 `app.py` **确实没有 `infer` 分支**——那时的实现在 `Store.ingest()` 末尾统一回 `{"ok": false, "error": "unknown type"}`，而 `do_POST()` 无论成败都回 HTTP 200，所以板子侧看不到拒收、β 的视觉人数进不了看板。现在两点都改了：①`infer` 真被接收（`store.infer` + 内存序列 `infer_series`，节点卡出"视觉人数"、曲线页出"视觉人数（β 推理）"图）；②**被拒的帧一律回 HTTP 400**（`ok=false` → 400），客户端能立刻发现。B 的 `capture_beta.py` 已按响应体打 `[reject]`。
->>>>>>> Stashed changes
-
-## 一、怎么起（两个窗口 · A 复核第 5 条）
 
 只用标准库，不用 `pip install`。**推荐两个窗口**，这样假数据和真流不会混：
 
@@ -125,11 +118,7 @@ curl http://127.0.0.1:8000/api/health
 | `templates/index.html` | 单页骨架：总览条 + 三页签 + 6 个 canvas + 事件表 |
 | `static/style.css` | 深色主题 |
 | `static/dash.js` | 无框架、无 CDN、断网可用；每秒 fetch `/api/state`；canvas 自绘 |
-<<<<<<< Updated upstream
-| `screenshots` | 4 张截图放在 **D 根**（`01-节点状态.png`、`02-实时曲线-环境.png`、`03-实时曲线-链路.png`、`04-报警时间线.png`）。⚠ 现有 4 张是 11-26 早版（页面显示 `nodeA .7`/`nodeB .8`），**节点名统一为 `milky-a…d` 后需重拍**（D 待办 D-6） |
-=======
 | 截图 | 4 张放在 **D 根**：`01-总览.png`（四区一屏）、`02-实时曲线.png`（放大右下面板）、`03-报警时间线.png`（时间线表）、`04-单窗放大.png`（放大四路画面）。均为 **12-01 v2 界面**、`milky-a .9` / `milky-b .10`、`--mock` 数据 |
->>>>>>> Stashed changes
 
 ## 七、D6 接真流只改三处
 
