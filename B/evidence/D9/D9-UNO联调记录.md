@@ -184,3 +184,37 @@ T5a  UNO↔PC(COM6)  n=20  min=7.0  median=17.1  max=38.8 ms  timeout=0
 
 > 实验二（`D/04 §3`）正式采集前，须先做一次"挡 10 次 = 涨 10"的定量验证，
 > 并记录每次的 `passes` 增量，作为真值可靠性的依据。
+
+
+---
+
+## 十、附：D 的看板（app.py）真机验证 —— 2026-12-01 顺带跑通
+
+> 这一节是 B 侧顺带做的跨岗验证，**不是 B 的交付物**，记录在此便于 D 复用。
+
+**背景**：D 的看板一直只有 mock 验证，从没接真帧。原因不是代码问题，是本机 `python` 是
+Windows 应用商店占位符（`WindowsApps\python.exe`，不执行任何代码）。
+
+**做法**：用 DSH 自带的真 Python（3.12.14）直接跑 `D/app.py`，不装任何东西。
+
+```powershell
+& "<bundled-python>\python.exe" app.py --port 8091 --data <临时目录>
+```
+
+**结果**（全部符合契约 3）：
+
+| 检查 | 结果 |
+|---|---|
+| 首页 `/` | HTTP 200，4435 B，title = `四目边缘 · 实验室数字孪生 · PC 看板` |
+| `/api/health` | `{"ok": true, ...}` |
+| `/api/state` | 200，键含 `nodes/events/curves/links/online/alarms/events_today/warn_s/offline_s/hb_interval/mock` |
+| POST `/ingest`（env/count/heartbeat/alarm/rfid） | 全部 HTTP 200 |
+| 落盘 `raw/env/milky-a_<date>.jsonl` | 一行一帧，结构 `{"ts_rx":…,"node":…,"raw":{原帧}}` |
+| 落盘 `raw/events/<date>.csv` | 7 列；`@R` 失败 → `event=deny,src=CARD,pattern=80x2/400,note=uid=…`；`@A,1,SMOKE` → `alarm/caution/150/2850` |
+| 路由 | 只有 `/`、`/api/state`、`/api/health`、`/static/*` —— 三页是**同一页的 tab**，不是独立 URL（试 `/events` 会 404，属正常） |
+
+**给 D 的两点**：
+
+1. 看板代码没问题，**装上 Python 就能跑**；`duo_bridge_v1_5.2` 的 7 类帧形状与它完全对得上。
+2. `D/tools/clean.py`（14 条校验）在仓库里没找到，这是 D6 的交付物；
+   建议在真流接入后立刻用它跑一遍 `raw/`，否则"14 条校验"仍停留在文档层面。
