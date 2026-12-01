@@ -20,8 +20,8 @@
 接口：
     GET  /                  看板（四区：节点 / 画面 / 告警 / 指标；?zoom= / ?pane= 可深链）
     GET  /api/state         当前快照 JSON（页面每 1 s 拉一次）
-    GET  /api/cameras       四路摄像头登记与状态（页面每 5 s 拉一次）
-    GET  /api/health        {"ok": true}
+    GET  /api/cameras       画面墙登记与连通状态（页面每 2 s 拉一次）
+    GET  /api/health        {"ok": true, "version": …}
     POST /ingest            收帧：JSON（bridge 格式）或裸 ASCII 帧（@E,...）
 """
 from __future__ import annotations
@@ -31,6 +31,7 @@ import csv
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -49,6 +50,7 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = HERE                                      # D/（app.py 就在 D 根；旧 dashboard/ 子目录已废）
 DEFAULT_DATA = os.path.join(ROOT, "data")
+DASH_VERSION = "v3.1-2026-12-01"                 # v3.1：B 复测三处修复（udp/stderr 排空/看门狗）
 
 # ---- 契约 3 v1.1f §1.1：节奏与超时（唯一权威，别改成分数）----
 HB_INTERVAL = 2.0        # @E 2 s / 帧
@@ -76,26 +78,35 @@ NODE_IPS = {
 }
 IP_NODES = {v: k for k, v in NODE_IPS.items()}
 
-# ---- 摄像头登记（看板“四目”画面窗口用；与 /ingest 解耦）----
+# ---- 摄像头登记（看板画面墙用；与 /ingest 解耦）----
 # 视频走独立通道（RTSP/HLS），后端只负责告诉前端“有哪几路、属于谁、通道地址”。
-# state 语义：live=有流；pending=通道已配但还没拉到流；offline=节点未上报/未接入。
-# 现阶段没有真实流，全部按 pending/offline 渲染成占位，接上流后只改这里。
+# state 语义：live=已连通（3 s 内有帧）；pending=已配源但还没拿到帧；offline=未配源/节点未上报。
+# ⚠ 地址口径（B 12-01 夜实测）：下面只是“登记展示”，不会自动拉流；真正生效的是
+#    --camera / D/cameras.json / CAM_01_URL。宿舍设计稿是 8554/cam1；实际板子是
+#    554 端口、路径 /h264，一板只有一路（B 验证：192.168.5.9 / 192.168.5.10）。
+#    其余两路地址待实测，先留空，避免页面把“设计稿地址”当成真源。
 CAMERAS = [
-    {"id": "CAM-01", "node": "milky-a", "label": "门口", "rtsp": "rtsp://192.168.5.9:8554/cam1"},
-    {"id": "CAM-02", "node": "milky-a", "label": "走廊", "rtsp": "rtsp://192.168.5.9:8554/cam2"},
-    {"id": "CAM-03", "node": "milky-b", "label": "工位", "rtsp": "rtsp://192.168.5.10:8554/cam1"},
-    {"id": "CAM-04", "node": "milky-b", "label": "门口", "rtsp": "rtsp://192.168.5.10:8554/cam2"},
+    {"id": "CAM-01", "node": "milky-a", "label": "门口", "rtsp": "rtsp://192.168.5.9/h264"},
+    {"id": "CAM-02", "node": "milky-a", "label": "走廊", "rtsp": ""},
+    {"id": "CAM-03", "node": "milky-b", "label": "工位", "rtsp": "rtsp://192.168.5.10/h264"},
+    {"id": "CAM-04", "node": "milky-b", "label": "门口", "rtsp": ""},
 ]
 CAMERA_LIVE_FPS = {}          # 由 MjpegHub 回写 {"CAM-01": 8.0}，页面只读
 
 # ---- 画面通道：把“板子上的流”翻成浏览器能直接显示的东西 ----
 # 浏览器不会播 RTSP，所以这里做一层极薄的转封装：ffmpeg 把 rtsp/http/摄像头
 # 转成 MJPEG，由本进程按 multipart/x-mixed-replace 直接推给 <img>，前端不用任何播放器。
-# 配置优先级：--camera CAM-01=<url>  >  D/cameras.json  >  CAMERAS 里的 rtsp 字段。
+# 配置优先级：--camera CAM-01=<url>  >  D/cameras.json  >  CAM_01_URL 环境变量。
+# （CAMERAS[*].rtsp 只用于页面展示，不参与拉流——否则没接流的环境会挂死一个 <img>。）
 CAMERA_URLS = {}              # {"CAM-01": "rtsp://…"}，运行时填
 STREAM_MAX_CLIENTS = 4        # 每路最多同时几个 <img>（超了复用同一路 ffmpeg，不会多拉流）
 STREAM_FPS = 8                # 转 MJPEG 的帧率（看板用途，8 帧够，省板子 CPU）
 STREAM_WIDTH = 960            # 转码宽度；板子 640×480 时保持原样更省
+CONNECT_GRACE_S = 3.0         # 3 s 内收到过帧才算“连通”（8 fps 下约 24 帧，容忍一次抖动）
+STREAM_TIMEOUT_US = 5000000   # RTSP socket I/O 超时 5 s（微秒），B 12-01 实测口径
+RTSP_TRANSPORT = "udp"        # B 12-01：tcp 会打崩 Duo 的 sample_vi_fd（甚至停数据上报），默认 udp
+STREAM_STALL_S = 8.0          # 已有首帧后 8 s 没新帧 → 看门狗重拉（起流最初 10–15 s 缓冲不算）
+STREAM_ERR_TAIL = 20          # stderr 只保留最后 20 行，供 /api/cameras 与日志
 
 FFMPEG_CANDIDATES = [
     os.environ.get("FFMPEG_BIN") or "",
@@ -110,6 +121,22 @@ def find_ffmpeg():
             return p
     from shutil import which
     return which("ffmpeg") or ""
+
+
+def ffmpeg_major(ffmpeg):
+    """探测 ffmpeg 主版本；失败返回 0（按 ≥6 处理，即用新选项名）。
+
+    B 12-01：ffmpeg 6.0 起 RTSP 的 -stimeout 废弃，7.x/9.x 直接删掉，
+    会报 `Unrecognized option 'stimeout'`。新名字是 -timeout（单位微秒），
+    只有 ≤5.x 的老机器才需要退回 -stimeout。
+    """
+    try:
+        out = subprocess.run([ffmpeg, "-version"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=8).stdout
+    except Exception:
+        return 0
+    m = re.search(r"ffmpeg version\s+n?(\d+)", out.decode("utf-8", "replace"))
+    return int(m.group(1)) if m else 0
 
 
 def load_camera_urls():
@@ -257,25 +284,46 @@ class MjpegHub:
 
     BOUNDARY = b"frame"
 
-    def __init__(self, ffmpeg):
+    def __init__(self, ffmpeg, transport="udp"):
         self.ffmpeg = ffmpeg
+        self.major = ffmpeg_major(ffmpeg)
+        self.transport = transport if transport in ("udp", "tcp") else "udp"
         self.lock = threading.Lock()
-        self.procs = {}        # cam_id -> {"proc":Popen, "clients":[queue], "fps":..}
+        self.procs = {}        # cam_id -> {"proc":Popen, "clients":[queue], "fps":.., "last_frame":..}
         self.seq = {}          # cam_id -> 最近一帧的序号（用于 /api/cameras 的 fps/ts）
+        self.recent = {}       # cam_id -> 最近一次被看门狗/异常停掉的原因
 
     # ---- 供 /api/cameras 读 ----
     def info(self, cam_id):
+        """connected 的判定：进程还活着 **且** CONNECT_GRACE_S 内真的收到过帧。
+
+        以前只看“配了 URL 就算 live”，ffmpeg 已因参数/网络报错退出，页面仍显示
+        在线并挂着一个永远转圈的黑框；现在“配了源但没帧”一律 pending。
+        """
+        now = time.time()
         with self.lock:
             st = self.procs.get(cam_id)
             if not st:
-                return {"streaming": False, "fps": 0.0, "clients": 0}
-            return {"streaming": st["proc"].poll() is None,
+                return {"streaming": False, "connected": False, "fps": 0.0,
+                        "clients": 0, "frame_age": None,
+                        "error": self.recent.get(cam_id, "")}
+            streaming = st["proc"].poll() is None
+            last = st.get("last_frame") or 0.0
+            age = (now - last) if last else None
+            return {"streaming": streaming,
+                    "connected": bool(streaming and age is not None and age <= CONNECT_GRACE_S),
                     "fps": round(st.get("fps", 0.0), 1),
-                    "clients": len(st["clients"])}
+                    "clients": len(st["clients"]),
+                    "frame_age": None if age is None else round(age, 1),
+                    "error": st.get("error", "")}
 
     def stop(self, cam_id):
         with self.lock:
             st = self.procs.pop(cam_id, None)
+            if st:
+                st["closing"] = True
+                if st.get("error"):
+                    self.recent[cam_id] = st["error"]
         if st:
             try:
                 st["proc"].kill()
@@ -289,7 +337,14 @@ class MjpegHub:
     def _cmd(self, url):
         ff = [self.ffmpeg, "-hide_banner", "-loglevel", "error"]
         if url.lower().startswith("rtsp://"):
-            ff += ["-rtsp_transport", "tcp", "-stimeout", "5000000"]
+            # B 12-01：ffmpeg 9.1 上 -stimeout 已删除（6.0 起废弃），报
+            #   Unrecognized option 'stimeout' / Error splitting the argument list
+            # 新名 -timeout 是 RTSP demuxer 的 socket I/O 选项，单位微秒，语义与旧 -stimeout 相同。
+            # ≥6 或版本探测失败用 -timeout；≤5.x 的老机器不认识 -timeout，才退回 -stimeout。
+            # B 12-01 夜复测：tcp 会把 Duo 的 sample_vi_fd 打崩（WSAECONNRESET，
+            # 板子摄像头进程退出，连数据上报都停），所以默认 udp；必要时 --rtsp-transport tcp。
+            ff += ["-rtsp_transport", self.transport,
+                   "-timeout" if self.major >= 6 else "-stimeout", str(STREAM_TIMEOUT_US)]
         ff += ["-i", url,
                "-an", "-vf", "fps=%d,scale=min(%d\\,iw):-2" % (STREAM_FPS, STREAM_WIDTH),
                "-q:v", "6", "-f", "mpjpeg", "-boundary_tag", self.BOUNDARY.decode(), "pipe:1"]
@@ -308,8 +363,15 @@ class MjpegHub:
                                             stderr=subprocess.PIPE, bufsize=0)
                 except Exception as e:
                     return None, "启动 ffmpeg 失败：%s" % e
-                st = {"proc": proc, "clients": [], "fps": 0.0, "url": url, "last": 0.0}
+                st = {"proc": proc, "clients": [], "fps": 0.0, "url": url, "last": 0.0,
+                      "last_frame": 0.0, "frames": 0, "error": "",
+                      "err_tail": [], "started": time.time(), "closing": False}
+                self.recent.pop(cam_id, None)
                 self.procs[cam_id] = st
+                # B 12-01：stderr 必须有人持续读，否则 Duo 的 H.264 告警刷满
+                # 64 KB 管道后 ffmpeg 会阻塞在写 stderr 上，stdout 一帧都不出。
+                threading.Thread(target=self._drain_stderr, args=(cam_id, st), daemon=True).start()
+                threading.Thread(target=self._watchdog, args=(cam_id, st), daemon=True).start()
                 threading.Thread(target=self._pump, args=(cam_id,), daemon=True).start()
             q = queue.Queue(maxsize=8)
             st["clients"].append(q)
@@ -333,6 +395,67 @@ class MjpegHub:
             idle = not st["clients"]
         if idle:
             self.stop(cam_id)      # 没人看了就关掉，省板子
+
+    def _drain_stderr(self, cam_id, st):
+        """持续读 ffmpeg 的 stderr，只留最后 STREAM_ERR_TAIL 行。
+
+        B 12-01 复测：`stderr=subprocess.PIPE` 却没人读时，Duo 的 H.264 一开就刷
+        `non-existing PPS 0 referenced`，写满约 64 KB 管道后 ffmpeg 阻塞在写 stderr，
+        stdout 一帧都不出。页面表现为 HTTP 200、state=live、fps=0、进程还活着、日志全无，
+        极难排查。这里用独立线程边读边丢，既不死锁，又能把结束原因留下来。
+
+        注意 bufsize=0 时 proc.stderr 是 io.FileIO，没有 readline()，只能 read() 分块再切行。
+        """
+        proc = st.get("proc")
+        stream = getattr(proc, "stderr", None) if proc else None
+        tail = deque(maxlen=STREAM_ERR_TAIL)
+        buf = b""
+        try:
+            while stream:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > 65536:          # 异常长行只留尾巴，别让内存涨
+                    buf = buf[-65536:]
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    line = line.decode("utf-8", "replace").strip()
+                    if line:
+                        tail.append(line)
+            rest = buf.decode("utf-8", "replace").strip()
+            if rest:
+                tail.append(rest)
+        except Exception:
+            pass
+        st["err_tail"] = list(tail)
+
+    def _watchdog(self, cam_id, st):
+        """停滞看门狗：已有首帧后 STREAM_STALL_S 内没有新帧，就停掉让下次请求重拉。
+
+        RTSP over UDP 偶发丢包可容忍；但 ffmpeg 卡死（例如 stderr 管道被堵）时
+        进程还活着、页面一直转圈，不主动重启会永远等下去。
+        起流最初 10–15 s 的缓冲阶段还没有首帧，不归看门狗管。
+        """
+        while True:
+            time.sleep(1.0)
+            stalled = False
+            with self.lock:
+                if self.procs.get(cam_id) is not st:
+                    return
+                proc = st.get("proc")
+                if not proc or proc.poll() is not None:
+                    return
+                frames = st.get("frames", 0)
+                last = st.get("last_frame") or st.get("started") or 0.0
+                if frames and last and (time.time() - last) > STREAM_STALL_S:
+                    st["error"] = "连续 %.0f s 未收到新帧，看门狗已停止该路" % STREAM_STALL_S
+                    stalled = True
+            if stalled:
+                print("[warn] %s 取流停滞 %.0f s（看门狗重启）"
+                      % (cam_id, STREAM_STALL_S), file=sys.stderr)
+                self.stop(cam_id)
+                return
 
     def _pump(self, cam_id):
         with self.lock:
@@ -366,20 +489,35 @@ class MjpegHub:
                     frames = 0
                     last = now
                 with self.lock:
+                    st["last_frame"] = now
+                    st["frames"] = st.get("frames", 0) + 1
                     clients = list(st["clients"])
                 for q in clients:
                     try:
                         q.put_nowait(seg)
                     except queue.Full:
                         pass
-        err = b""
-        try:
-            err = proc.stderr.read() or b""
-        except Exception:
-            pass
-        tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] if err else []
-        if tail:
-            print("[warn] %s 取流结束：%s" % (cam_id, tail[0]), file=sys.stderr)
+        # 等 stderr 排空线程把最后几行收完（进程刚退出时可能还差一次 read）
+        deadline = time.time() + 2.0
+        while time.time() < deadline and not st.get("err_tail"):
+            time.sleep(0.05)
+        tail = st.get("err_tail") or []
+        detail = " | ".join(tail[-2:]) if tail else ""
+        with self.lock:
+            closing = st.get("closing", False)
+            if not closing and self.procs.get(cam_id) is st:
+                st["error"] = detail or "ffmpeg 已退出（无 stderr 输出）"
+        if detail and not closing:
+            print("[warn] %s 取流结束：%s" % (cam_id, detail), file=sys.stderr)
+        # 给所有客户端一个结束哨兵：/stream 立刻收尾，前端 <img> 触发 error 后重试，
+        # 不必干等到 q.get 的 30 s 超时。
+        with self.lock:
+            clients = list(st["clients"])
+        for q in clients:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
 
 
 class Store:
@@ -660,29 +798,26 @@ class Store:
 
     # ---------- 快照 ----------
     def cameras(self):
-        """四路画面的登记与状态。
+        """画面墙的登记与连通状态。
 
-        只回答“有哪几路、属于哪个节点、是否在线、fps 多少”，不做任何解码/转发：
-        真正的流由采集端（RTSP→HLS/WebRTC）负责，看板只挂 <video>/<img>。
-        没有真流时状态一律 pending/offline，前端渲染为占位，不影响告警与曲线。
+        只回答“有哪几路、属于哪个节点、源地址、是否真的在出帧”，不做任何解码：
+        真正的流由 MjpegHub（ffmpeg → MJPEG）转发，前端只挂 <img>。
+        state 三态：live=3 s 内有帧；pending=已配源但还没拿到帧；offline=未配源。
+        前端按 connected 的数量决定显示几个窗口，所以这里不能“配了 URL 就算 live”。
         """
         with self.lock:
-            now = time.time()
             out = []
             for c in CAMERAS:
-                n = self.nodes.get(c["node"])
-                if n is None:
-                    state = "offline"
-                else:
-                    st, age = n.status(now)
-                    state = "offline" if st == "off" else "pending"
                 url = CAMERA_URLS.get(c["id"], "")
-                hub = HUB.info(c["id"]) if HUB else {"streaming": False, "fps": 0.0, "clients": 0}
+                hub = HUB.info(c["id"]) if HUB else {}
                 fps = hub.get("fps") or CAMERA_LIVE_FPS.get(c["id"], 0.0)
-                if url:
-                    state = "live"            # 有源地址即可播；真断流由 <img> 的 onerror 兜
-                if fps:
+                connected = bool(url) and bool(hub.get("connected"))
+                if not url:
+                    state = "offline"
+                elif connected:
                     state = "live"
+                else:
+                    state = "pending"
                 out.append({
                     "id": c["id"],
                     "node": c["node"],
@@ -691,12 +826,17 @@ class Store:
                     "url": url,
                     "stream": ("/stream/" + c["id"]) if url else "",
                     "state": state,
+                    "connected": connected,
                     "fps": round(float(fps or 0), 1),
                     "clients": hub.get("clients", 0),
+                    "frame_age": hub.get("frame_age"),
+                    "error": hub.get("error", ""),
                     "ts": None,          # 有真流时由采集端回填“帧时间戳”
                 })
-            return {"ok": True, "cameras": out, "window_s": WINDOW_S,
-                    "ffmpeg": bool(FFMPEG_BIN)}
+            return {"ok": True, "version": DASH_VERSION, "cameras": out, "window_s": WINDOW_S,
+                    "ffmpeg": bool(FFMPEG_BIN),
+                    "ffmpeg_major": getattr(HUB, "major", 0) if HUB else 0,
+                    "rtsp_transport": getattr(HUB, "transport", "") if HUB else ""}
 
     def snapshot(self):
         with self.lock:
@@ -829,7 +969,7 @@ def frame_to_body(line, node=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "dsh-dashboard/0.3"
+    server_version = "dsh-dashboard/3.1"
 
     def log_message(self, fmt, *args):   # 静音：每帧一条日志会淹掉控制台
         pass
@@ -866,7 +1006,8 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/stream/"):
             return self._stream(os.path.basename(p))
         if p == "/api/health":
-            return self._send(200, {"ok": True, "ts": round(time.time(), 3)})
+            return self._send(200, {"ok": True, "version": DASH_VERSION,
+                                    "ffmpeg": bool(FFMPEG_BIN), "ts": round(time.time(), 3)})
         if p.startswith("/static/"):
             name = os.path.basename(p)
             ext = os.path.splitext(name)[1].lower()
@@ -896,8 +1037,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             while True:
                 try:
-                    seg = q.get(timeout=15)
+                    # 30 s：Duo 的 H.264 起流最初要缓冲 10–15 s，15 s 超时会刚好把第一帧前
+                    # 的连接掐断，前端就会反复“连接中—重连”。有帧后每 125 ms 一帧，根本等不满。
+                    seg = q.get(timeout=30)
                 except queue.Empty:
+                    break
+                if seg is None:          # ffmpeg 结束/被看门狗停掉，立即收尾让前端重试
                     break
                 self.wfile.write(seg)
                 self.wfile.flush()
@@ -948,8 +1093,11 @@ def main():
                     help="实验期开：infer 落 raw/infer/、@C 人次落 raw/count/（默认关，"
                          "契约 4 §2 写的是只暂存内存；日常跑不用开）")
     ap.add_argument("--camera", action="append", default=[], metavar="ID=URL",
-                    help="登记一路画面源，可重复：--camera CAM-01=rtsp://192.168.5.9:8554/cam1 "
-                         "（也支持 http://…mjpg 或 http://…snapshot.jpg）")
+                    help="登记一路画面源，可重复：--camera CAM-01=rtsp://192.168.5.9/h264 "
+                         "（板子 554 端口 /h264，一板一路；也支持 http://…mjpg 或 http://…snapshot.jpg）")
+    ap.add_argument("--rtsp-transport", choices=("udp", "tcp"), default=RTSP_TRANSPORT,
+                    help="RTSP 传输方式，默认 udp。B 12-01 实测 tcp 会打崩 Duo 的 sample_vi_fd，"
+                         "连数据上报都会停；只有排障时才切 tcp")
     ap.add_argument("--ffmpeg", default="", help="ffmpeg 可执行文件路径；默认自动找")
     args = ap.parse_args()
 
@@ -970,7 +1118,7 @@ def main():
         CAMERA_URLS[cid.strip()] = url.strip()
     FFMPEG_BIN = args.ffmpeg or find_ffmpeg()
     if FFMPEG_BIN:
-        HUB = MjpegHub(FFMPEG_BIN)
+        HUB = MjpegHub(FFMPEG_BIN, transport=args.rtsp_transport)
 
     if args.mock:
         import mock_feed
@@ -981,7 +1129,7 @@ def main():
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
-    print("[dash] listening http://%s:%d  (0.0.0.0 = 板子可推)" % (args.host, args.port))
+    print("[dash] %s listening http://%s:%d  (0.0.0.0 = 板子可推)" % (DASH_VERSION, args.host, args.port))
     print("[dash] 页面 http://127.0.0.1:%d/?tab=nodes" % args.port)
     print("[dash] 自检 curl -X POST http://127.0.0.1:%d/ingest -d \"{\\\"type\\\":\\\"heartbeat\\\"}\"" % args.port)
     print("[dash] 数据根 %s" % args.data)
@@ -989,9 +1137,16 @@ def main():
     print("[dash] 环境原始 %s" % os.path.join(args.data, "raw", "env"))
     print("[dash] 实验期落盘 %s" % ("开 → " + os.path.join(args.data, "raw") + r"\{infer,count}"
                                      if SAVE_INFER else "关（契约 4 §2 只暂存内存；实验期加 --save-infer）"))
-    srcs = ", ".join("%s=%s" % (k, v) for k, v in CAMERA_URLS.items()) or "无（全部渲染占位）"
+    srcs = ", ".join("%s=%s" % (k, v) for k, v in CAMERA_URLS.items()) or "无（画面墙不显示窗口）"
     print("[dash] 画面源 %s" % srcs)
-    print("[dash] ffmpeg %s" % (FFMPEG_BIN or "未找到 → /stream 不可用，画面保持占位"))
+    if not CAMERA_URLS:
+        print("[dash] 提示：单路示例 --camera CAM-01=rtsp://192.168.5.9/h264"
+              "（板子 554 端口 /h264，一板一路；不是宿舍设计稿的 8554/cam1）")
+    print("[dash] ffmpeg %s" % (FFMPEG_BIN or "未找到 → /stream 不可用，画面墙不显示窗口"))
+    if HUB:
+        print("[dash] ffmpeg 主版本 %d（RTSP 超时用 %s）"
+              % (HUB.major, "-timeout" if HUB.major >= 6 else "-stimeout"))
+        print("[dash] RTSP 传输 %s（B 实测 tcp 会打崩板子采集进程，默认 udp）" % HUB.transport)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

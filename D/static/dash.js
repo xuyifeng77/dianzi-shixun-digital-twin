@@ -1,6 +1,7 @@
-/* 四目边缘 · 监控看板 v2 前端
+/* 四目边缘 · 监控看板 v3.1 前端（RTSP 默认 udp、stderr 排空与停滞看门狗由后端处理）
  * 数据全部来自 GET /api/state 与 GET /api/cameras；本文件不产生任何写入。
  * 布局：左右/上下分隔可拖动（localStorage 记忆）；每个卡片可单窗放大（⤢ / Esc 还原）。
+ * 画面：窗口数量 = 实际连通路数；点窗口在卡内铺满（再点/Esc 还原）；⛶ 进浏览器全屏。
  * 深链：?zoom=card-cams 放大某窗口；?pane=pane-timeline 切到某页签。
  */
 (function () {
@@ -13,6 +14,9 @@
   var hist = {};                 // {node: {skew: [...], integ: [...]}}
   var lastState = null;
   var camList = [];
+  var camState = {};            // id -> { img, retryAt }
+  var camTiles = {};            // id -> .vt 元素（复用，不随轮询重建）
+  var camFocus = null;          // 卡内铺满的 cam id
   var filter = "all";
   var evFilter = "all";
 
@@ -92,6 +96,9 @@
   });
   document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
+    // 浏览器全屏由浏览器自己退出（Esc），这里不要抢
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    if (camFocus) { setFocus(null); return; }
     var z = document.querySelector(".card.zoom");
     if (z) {
       z.classList.remove("zoom");
@@ -104,26 +111,13 @@
     closeModal(); closeDrawer();
   });
 
-  /* ---------- 抽屉 / 视频弹窗 ---------- */
+  /* ---------- 抽屉 / 日志弹窗 ---------- */
   function closeDrawer() { $("drawer").classList.remove("open"); }
   function closeModal() { $("modal").classList.remove("open"); }
   $("btnHelp").addEventListener("click", function () { $("drawer").classList.add("open"); });
   $("btnDrawerClose").addEventListener("click", closeDrawer);
   $("btnModalClose").addEventListener("click", closeModal);
   $("modal").addEventListener("click", function (e) { if (e.target === $("modal")) closeModal(); });
-
-  function openCam(cam) {
-    var live = cam.state === "live" && cam.stream;
-    $("modalBody").innerHTML =
-      '<div style="font-size:13px;color:#cfe4ff;font-weight:700">' + esc(cam.id) + " · " + esc(cam.node) +
-      (cam.label ? " · " + esc(cam.label) : "") + "</div>" +
-      (live
-        ? '<img class="stream" src="' + esc(cam.stream) + '" alt="' + esc(cam.id) + '" style="max-width:86vw;max-height:74vh;margin-top:10px;border-radius:8px">'
-        : '<div style="margin-top:8px">等待视频流（通道未配置或无信号）</div>') +
-      '<div style="font-size:11px;opacity:.7;margin-top:8px">源 &nbsp;' + esc(cam.url || cam.rtsp || "—") +
-      " &nbsp;|&nbsp; " + (cam.fps ? cam.fps.toFixed(1) + " fps" : "0.0 fps") + "</div>";
-    $("modal").classList.add("open");
-  }
 
   /* ---------- 小工具 ---------- */
   function n1(v, u) { return v === null || v === undefined ? "—" : (Math.round(v * 10) / 10) + (u || ""); }
@@ -231,52 +225,205 @@
     }
   }
 
-  /* ---------- 视频 ---------- */
-  function renderCams() {
-    var box = $("vgrid");
-    var list = camList.filter(function (c) { return filter === "all" || c.node === filter; });
-    box.classList.toggle("single", list.length === 1);
-    if (!list.length) {
-      box.innerHTML = '<div class="vt" style="grid-column:1/-1"><div class="empty">' +
-        '<span class="ic">▣</span>该节点无摄像头<br>' +
-        '<span style="font-size:10px;opacity:.7">在 D/app.py 的 CAMERAS 里登记</span></div></div>';
+  /* ---------- 视频：窗口数 = 连通数 ---------- */
+  // 窗口节点按 cam id 复用（camTiles），不随 2 s 轮询重建——重建 <img> 会断开 MJPEG。
+  // 每路先挂一个隐藏 <img src="/stream/ID"> 把 ffmpeg 拉起来；connected 后才搬进窗口。
+  function camById(id) {
+    for (var i = 0; i < camList.length; i++) if (camList[i].id === id) return camList[i];
+    return null;
+  }
+  function camVisible(c) { return filter === "all" || c.node === filter; }
+
+  function ensureProbe(c) {
+    if (!c.url || !c.stream) return null;
+    var rec = camState[c.id] || (camState[c.id] = { img: null, retryAt: 0 });
+    if (rec.img) return rec.img;
+    if (rec.retryAt && Date.now() < rec.retryAt) return null;
+    var im = document.createElement("img");
+    im.className = "stream probe";
+    im.alt = c.id;
+    im.addEventListener("error", function () {
+      // 源不通 / ffmpeg 参数错：摘掉 <img>，20 s 后再试；不要每 2 s 重拉刷日志
+      if (rec.img === im) { rec.img = null; rec.retryAt = Date.now() + 20000; }
+      if (im.parentNode) im.parentNode.removeChild(im);
+      renderCams();
+    });
+    rec.img = im;
+    $("probes").appendChild(im);
+    im.src = c.stream;
+    return im;
+  }
+
+  function camGrid(n) {
+    if (n <= 1) return { cols: 1, rows: 1 };
+    if (n === 2) return { cols: 2, rows: 1 };
+    if (n === 3) return { cols: 2, rows: 2, span2: true };
+    if (n === 4) return { cols: 2, rows: 2 };
+    if (n <= 6) return { cols: 3, rows: 2 };
+    return { cols: 3, rows: Math.ceil(n / 3) };
+  }
+
+  function makeTile(c) {
+    var el = document.createElement("div");
+    el.className = "vt live";
+    el.id = "tile-" + c.id;
+    el.dataset.cam = c.id;
+    el.innerHTML =
+      '<div class="ov tl"><span class="cam"></span><span class="meta"></span>' +
+      '<span class="rec"><span class="dot"></span>REC</span></div>' +
+      '<div class="ov br"><span class="ts">—</span><span class="fps zero">0.0 fps</span></div>' +
+      '<button class="fsbtn" type="button" title="全屏（Esc 退出）">⛶</button>' +
+      '<div class="hint">点击铺满</div>';
+    el.addEventListener("click", function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest(".fsbtn")) return;
+      // 全屏时点击画面不做任何事：退出全屏交给 Esc 或右上角 ✕，避免“全屏里还原”的状态错位
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      setFocus(camFocus === c.id ? null : c.id);
+    });
+    el.querySelector(".fsbtn").addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      toggleFullscreen(el);
+    });
+    return el;
+  }
+
+  function updateTile(c) {
+    var el = camTiles[c.id] || (camTiles[c.id] = makeTile(c));
+    var im = ensureProbe(c);
+    if (im && im.parentNode !== el) el.insertBefore(im, el.firstChild);
+    el.querySelector(".cam").textContent = c.id;
+    el.querySelector(".meta").textContent = c.node + (c.label ? " · " + c.label : "");
+    var fps = el.querySelector(".fps");
+    fps.textContent = (c.fps ? c.fps.toFixed(1) : "0.0") + " fps";
+    fps.className = "fps" + (c.fps ? "" : " zero");
+    el.querySelector(".ts").textContent = (c.frame_age === null || c.frame_age === undefined)
+      ? "—" : "帧龄 " + c.frame_age.toFixed(1) + " s";
+    el.title = c.id + " · " + c.node + (c.url ? "\n源 " + c.url : "") + (c.error ? "\n" + c.error : "");
+    return el;
+  }
+
+  function subtitle() {
+    var list = camList.filter(camVisible);
+    var on = list.filter(function (c) { return c.connected; }).length;
+    if (!list.length) return "0 路 · 无画面源";
+    return on + " / " + list.length + " 路连通" + (camFocus ? " · 单窗铺满" : " · 点窗口铺满");
+  }
+
+  function setFocus(id) {
+    camFocus = id;
+    $("vgrid").classList.toggle("has-focus", !!id);
+    Object.keys(camTiles).forEach(function (k) {
+      var el = camTiles[k], on = id === k;
+      el.classList.toggle("focus", on);
+      var h = el.querySelector(".hint");
+      if (h) h.textContent = on ? "点击还原 · Esc" : "点击铺满";
+    });
+    $("cams-sub").textContent = subtitle();
+  }
+
+  function toggleFullscreen(el) {
+    var d = document;
+    if (d.fullscreenElement || d.webkitFullscreenElement) {
+      var exit = d.exitFullscreen || d.webkitExitFullscreen;
+      if (exit) exit.call(d);
       return;
     }
-    box.innerHTML = list.map(function (c) {
-      var live = c.state === "live" && c.stream;
-      var txt = live ? "" : (c.state === "pending"
-        ? '<div class="empty"><span class="ic">▣</span>等待视频流</div>'
-        : '<div class="empty"><span class="ic">▣</span>无信号<span style="display:block;font-size:10px;opacity:.7">节点未接入或通道未配置</span></div>');
-      var body = live
-        ? '<img class="stream" src="' + esc(c.stream) + '" alt="' + esc(c.id) + '">'
-        : txt;
-      return '<div class="vt' + (live ? " live" : "") + '" data-cam="' + esc(c.id) + '">' +
-        (live ? "" : '<div class="scan"></div>') +
-        '<div class="ov tl"><span class="cam">' + esc(c.id) + '</span><span class="meta">' +
-        esc(c.node) + (c.label ? " · " + esc(c.label) : "") + "</span>" +
-        (live ? '<span class="rec"><span class="dot"></span>REC</span>' : "") + "</div>" +
-        body +
-        '<div class="ov br"><span class="meta">' + (c.ts || "—") + '</span>' +
-        '<span class="fps' + (c.fps ? "" : " zero") + '">' + (c.fps ? c.fps.toFixed(1) : "0.0") + " fps</span></div>" +
-        '<div class="zoom">⤢ 放大</div></div>';
+    var fn = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!fn) return;
+    try {
+      var p = fn.call(el);
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function syncFs() {
+    var el = document.fullscreenElement || document.webkitFullscreenElement;
+    document.querySelectorAll(".vt .fsbtn").forEach(function (b) {
+      var on = !!(el && b.closest(".vt") === el);
+      b.textContent = on ? "✕" : "⛶";
+      b.title = on ? "退出全屏（Esc）" : "全屏（Esc 退出）";
+    });
+  }
+  document.addEventListener("fullscreenchange", syncFs);
+  document.addEventListener("webkitfullscreenchange", syncFs);
+
+  function renderCamFoot(list) {
+    var box = $("camFoot");
+    var off = list.filter(function (c) { return !c.connected; });
+    box.innerHTML = off.map(function (c) {
+      var reason = !c.url ? "未配源" : (c.error ? "连接失败" : "连接中");
+      return '<button class="offchip" data-cam="' + esc(c.id) + '">' +
+        esc(c.id) + " · " + esc(c.node) + (c.label ? "·" + esc(c.label) : "") +
+        ' <b>' + reason + "</b></button>";
     }).join("");
-    box.querySelectorAll("img.stream").forEach(function (im) {
-      im.addEventListener("error", function () {
-        var tile = im.parentNode;
-        im.remove();
-        tile.classList.remove("live");
-        tile.insertAdjacentHTML("beforeend",
-          '<div class="empty"><span class="ic">▣</span>取流失败<br>' +
-          '<span style="font-size:10px;opacity:.7">确认板子正在推流，或地址写错</span></div>');
+    box.style.display = off.length ? "" : "none";
+    box.querySelectorAll(".offchip").forEach(function (b) {
+      var c = camById(b.dataset.cam);
+      b.title = c ? (c.url || "未配置画面源") + (c.error ? "\n" + c.error : "") : "";
+      b.addEventListener("click", function () {
+        var rec = camState[b.dataset.cam];
+        if (!rec) return;
+        rec.retryAt = 0;
+        if (rec.img) {                  // 手动重试：先摘掉旧流，再立即重挂
+          rec.img.removeAttribute("src");
+          rec.img.remove();
+          rec.img = null;
+        }
+        renderCams();
       });
     });
-    box.querySelectorAll(".vt").forEach(function (el) {
-      el.addEventListener("click", function () {
-        var c = camList.filter(function (x) { return x.id === el.dataset.cam; })[0];
-        if (c) openCam(c);
-      });
+  }
+
+  function renderCams() {
+    var box = $("vgrid");
+    if (!box) return;
+    var list = camList.filter(camVisible);
+    list.forEach(ensureProbe);          // 先起流，连通后下一轮 poll 再进窗
+
+    // 1) 撤掉不在当前筛选 / 已断开的窗口；<img> 搬回隐藏区，不断流
+    Object.keys(camTiles).forEach(function (id) {
+      var c = camById(id);
+      if (c && c.connected && camVisible(c)) return;
+      var el = camTiles[id], rec = camState[id];
+      if (rec && rec.img && rec.img.parentNode === el) $("probes").appendChild(rec.img);
+      if (el.parentNode) el.parentNode.removeChild(el);
+      delete camTiles[id];
+      if (camFocus === id) camFocus = null;
     });
-    $("cams-sub").textContent = list.length + " 路 · " + list.filter(function (c) { return c.state === "live"; }).length + " 路在线 · 点击放大";
+
+    // 2) 建/更新连通窗口
+    var live = list.filter(function (c) { return c.connected; });
+    live.forEach(function (c) {
+      var el = updateTile(c);
+      if (el.parentNode !== box) box.appendChild(el);
+    });
+
+    // 3) 按连通数排栅格
+    var g = camGrid(live.length);
+    box.style.gridTemplateColumns = "repeat(" + g.cols + ",minmax(0,1fr))";
+    box.style.gridTemplateRows = "repeat(" + g.rows + ",minmax(0,1fr))";
+    var tiles = live.map(function (c) { return camTiles[c.id]; });
+    tiles.forEach(function (el, i) {
+      el.classList.toggle("span2", !!g.span2 && i === tiles.length - 1);
+    });
+    box.classList.toggle("has-focus", !!camFocus);
+
+    // 4) 空态 + 未连通清单
+    var empty = $("camEmpty");
+    var configured = list.filter(function (c) { return c.url; }).length;
+    if (!live.length) {
+      empty.style.display = "";
+      empty.innerHTML = !list.length
+        ? '<span class="ic">▣</span>该节点未登记画面'
+        : (configured
+          ? '<span class="ic">▣</span>已登记 ' + configured + ' 路源，正在连接…' +
+            '<span class="sub2">连上后自动出现窗口；失败原因见下方</span>'
+          : '<span class="ic">▣</span>未配置画面源' +
+            '<span class="sub2">用 --camera CAM-01=rtsp://192.168.137.49/h264 启动</span>');
+    } else {
+      empty.style.display = "none";
+    }
+    renderCamFoot(list);
+    $("cams-sub").textContent = subtitle();
   }
 
   /* ---------- 告警 ---------- */
@@ -483,7 +630,6 @@
       .then(function (j) { camList = j.cameras || []; renderCams(); })
       .catch(function () {});
   }
-
   /* ---------- 交互绑定 ---------- */
   $("nodeFilter").addEventListener("change", function () {
     filter = this.value; hist = {};
@@ -551,5 +697,5 @@
 
   poll(); pollCams();
   setInterval(poll, 1000);
-  setInterval(pollCams, 5000);
+  setInterval(pollCams, 2000);
 })();

@@ -67,13 +67,16 @@
       <header>
         <span class="bar" style="background:var(--violet)"></span>
         <h2>实时画面</h2>
-        <span class="sub" id="cams-sub">4 路 · 点击放大</span>
+        <span class="sub" id="cams-sub">0 / 4 路连通 · 点窗口铺满</span>
         <div class="right">
-          <span class="fnewnote tip" data-tip="视频走独立通道（RTSP/HLS），与 /ingest 解耦：无流只影响本窗口，不影响告警与曲线。当前后端未接入流，占位显示。">独立通道</span>
+          <span class="fnewnote tip" data-tip="窗口数量 = 实际连通路数：只有 3 s 内收到过帧的画面才建窗口，没连上的进下方清单。点窗口在卡内铺满，再点或 Esc 还原；⛶ 进浏览器全屏。视频走独立通道（RTSP→ffmpeg→MJPEG），与 /ingest 解耦。">动态窗口 ⓘ</span>
           <button class="btn icon zoombtn" data-card="card-cams" title="放大本窗口（Esc 还原）">⤢</button>
         </div>
       </header>
-      <div class="vgrid" id="vgrid"></div>
+      <div class="vgrid" id="vgrid">
+        <div class="empty" id="camEmpty"><span class="ic">▣</span>未配置画面源</div>
+      </div>
+      <div class="camfoot" id="camFoot" style="display:none"></div>
     </section>
 
     <section class="card" id="card-alarms">
@@ -155,18 +158,25 @@
     <code>infer.count</code> → 视觉人数（β 本地推理，仅内存）
     <h4>在线判定</h4>
     ≤<span class="warnS">6</span> s 有新帧 = 在线；6–30 s = 链路异常（黄）；&gt;30 s = 离线（灰）。
+    <h4>画面墙</h4>
+    窗口数 = 实际连通数（3 s 内有帧）；点窗口铺满本卡，再点/Esc 还原；右上角 <b>⛶</b> 进浏览器全屏（Esc 退出）。
+    源地址用 <code>--camera CAM-01=rtsp://192.168.137.49/h264</code> 或 <code>D/cameras.json</code> 配；
+    实验室 ICS 是 554 端口 /h264，不是宿舍设计稿的 8554/cam1。
     <h4>已知限制</h4>
-    视频通道未接入，四格为占位；<code>--save-infer</code> 打开后才把 infer/count 落盘。
+    没配源的通道不出窗口；<code>--save-infer</code> 打开后才把 infer/count 落盘。
   </div>
 </div>
 
-<!-- 视频放大 -->
+<!-- 日志弹窗（视频放大已改为卡内铺满 + 全屏，不再用弹窗） -->
 <div class="modal" id="modal">
   <div class="box">
     <div class="empty" id="modalBody"></div>
     <div class="close" id="btnModalClose">✕</div>
   </div>
 </div>
+
+<!-- 隐藏取流器：为每个已配源通道挂一个 <img src="/stream/ID">，连上后再搬进窗口 -->
+<div class="probes" id="probes" aria-hidden="true"></div>
 
 <script src="/static/dash.js"></script>
 </body>

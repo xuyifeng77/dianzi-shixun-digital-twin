@@ -134,30 +134,61 @@ body.zoom-on .card.zoom{opacity:1}
   color:var(--txt3);font-size:12px}
 .empty-node .big{font-size:26px;opacity:.45}
 
-/* ---------- 视频 ---------- */
-.vgrid{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;padding:9px;min-height:0}
-.vgrid.single{grid-template-columns:1fr;grid-template-rows:1fr}
+/* ---------- 视频（窗口数 = 连通数，栅格由 dash.js 按 N 设定） ---------- */
+.vgrid{flex:1;display:grid;grid-template-columns:1fr;grid-template-rows:1fr;gap:8px;padding:9px;min-height:0;position:relative}
+.vgrid > .empty{grid-column:1/-1;grid-row:1/-1;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:5px;color:var(--txt3);font-size:12px;text-align:center;line-height:1.9;padding:10px}
+.vgrid > .empty .ic{font-size:26px;opacity:.45}
+.vgrid > .empty .sub2{font-size:10.5px;opacity:.75;max-width:86%}
 .vt{position:relative;border:1px solid #24344a;border-radius:8px;overflow:hidden;background:#070b12;
-  display:flex;align-items:center;justify-content:center;cursor:pointer;min-height:0}
+  display:flex;align-items:center;justify-content:center;cursor:zoom-in;min-height:0}
 .vt:hover{border-color:#3b6ea8}
 .vt .scan{position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(56,189,248,.03) 0 1px,transparent 1px 3px);pointer-events:none}
 .vt .empty{text-align:center;color:var(--txt3);font-size:11.5px;line-height:1.8;padding:8px}
 .vt .empty .ic{font-size:18px;opacity:.5;display:block;margin-bottom:2px}
 .vt .ov{position:absolute;left:0;right:0;display:flex;align-items:center;gap:6px;padding:5px 8px;font-size:10.5px;
-  font-variant-numeric:tabular-nums;letter-spacing:.2px}
-.vt .ov.tl{top:0;background:linear-gradient(180deg,rgba(3,7,12,.86),transparent)}
+  font-variant-numeric:tabular-nums;letter-spacing:.2px;z-index:2;pointer-events:none}
+.vt .ov.tl{top:0;padding-right:38px;background:linear-gradient(180deg,rgba(3,7,12,.86),transparent)}
 .vt .ov.br{bottom:0;background:linear-gradient(0deg,rgba(3,7,12,.86),transparent);justify-content:space-between}
 .vt .cam{font-weight:700;color:#cfe4ff}
 .vt .rec{display:inline-flex;align-items:center;gap:4px;color:#ff8b8b;margin-left:auto}
 .vt .rec .dot{width:7px;height:7px;border-radius:50%;background:#ef4444;animation:blink 1.6s infinite}
 @keyframes blink{50%{opacity:.25}}
 .vt .meta{color:#9fb4cf} .vt .fps{color:#8ff0b0} .vt .fps.zero{color:#61718a}
-.vt .zoom{position:absolute;right:8px;top:6px;opacity:0;transition:.15s;font-size:11px;color:#cfe4ff}
-.vt:hover .zoom{opacity:1}
-.vt.live::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 60% 40%,rgba(56,189,248,.07),transparent 60%)}
+.vt.live::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:radial-gradient(circle at 60% 40%,rgba(56,189,248,.07),transparent 60%)}
 /* 真画面：MJPEG 由 /stream/<ID> 直推，<img> 当图片流显示，不铺满会被拉伸变形 */
-.vt .stream{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#04070c;display:block}
-.vt.live{cursor:zoom-in}
+.vt .stream{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#04070c;display:block;z-index:0}
+
+/* 点击窗口：在“本卡片内”铺满（不是整页弹窗），再点/Esc 还原 */
+.vt.span2{grid-column:1/-1}
+.vt.focus{grid-column:1/-1;grid-row:1/-1;z-index:2;box-shadow:0 0 0 1px #3b6ea8,0 18px 40px -20px #000}
+.vgrid.has-focus > .vt:not(.focus){display:none}
+.vt .hint{position:absolute;left:8px;bottom:7px;z-index:3;font-size:10.5px;color:#cfe4ff;background:rgba(6,13,22,.72);
+  border:1px solid #2a3f5a;border-radius:6px;padding:1px 7px;opacity:0;transition:.15s;pointer-events:none}
+.vt:hover .hint,.vt.focus .hint{opacity:1}
+
+/* 全屏按钮：每个窗口右上角 ⛶ */
+.vt .fsbtn{position:absolute;right:6px;top:5px;z-index:4;width:26px;height:26px;padding:0;display:grid;place-items:center;
+  font-size:13px;line-height:1;color:#cfe4ff;background:rgba(9,17,28,.72);border:1px solid #2a3f5a;border-radius:7px;
+  cursor:pointer;opacity:.55;transition:.15s}
+.vt:hover .fsbtn,.vt:fullscreen .fsbtn{opacity:1}
+.vt .fsbtn:hover{border-color:#3b8fd6;color:#eaf6ff}
+.vt:fullscreen{width:100%;height:100%;border:0;border-radius:0;background:#000}
+.vt:fullscreen .hint{display:none}
+
+/* 未连通清单：显示“登记了几路、为什么没窗口”，点一下手动重试 */
+.camfoot{flex:none;display:flex;gap:6px;padding:0 9px 9px;overflow-x:auto}
+.camfoot::-webkit-scrollbar{height:5px}
+.camfoot::-webkit-scrollbar-thumb{background:#26374d;border-radius:3px}
+.offchip{flex:none;font-size:10.5px;color:var(--txt2);background:rgba(255,255,255,.015);border:1px dashed #24344a;
+  border-radius:20px;padding:2px 9px;cursor:pointer;font-family:inherit;white-space:nowrap}
+.offchip:hover{border-color:#3b6ea8;color:#cfe4ff}
+.offchip b{color:#ffc861;font-weight:600}
+
+/* 隐藏取流器：不可见但保持 <img> 连接，连上后整颗 <img> 搬进窗口（不重开流） */
+.probes{position:fixed;left:-10px;top:-10px;width:2px;height:2px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1}
+.probes .stream{position:static;width:2px;height:2px;object-fit:contain;background:#000;display:block}
 
 /* ---------- 告警 ---------- */
 .chips{display:flex;gap:6px;margin-right:auto;flex-wrap:nowrap;overflow:hidden}
