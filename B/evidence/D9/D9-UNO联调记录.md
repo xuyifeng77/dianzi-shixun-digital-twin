@@ -307,3 +307,70 @@ raw/env/milky-a_20261201.jsonl     {"ts_rx":…,"node":"milky-a","raw":{"type":"
 
 **结论**：契约 4 的 7 类消息，看板侧现已全部实现；`infer` 落盘通过 `--save-infer` 开关控制
 （默认关，实验期打开）。B 侧的 `[reject]` 提示保留——以后再出现类似"契约没实现"的情况能立刻发现。
+
+
+---
+
+## 十二、端到端打通：Duo 视觉人数 → D 的真看板（2026-12-01 18:2x）
+
+### 结论
+
+**β 架构的核心产出（视觉人数）第一次进了真看板**，链路完整：
+
+```
+Duo 摄像头 → sample_vi_fd（SCRFD 推理）→ capture_beta.py → HTTP POST
+          → D/app.py（--save-infer）→ raw/infer/*.jsonl + 页面「视觉人数」
+```
+
+### 现场证据
+
+看板运行参数：
+
+```powershell
+python app.py --port 8000 --save-infer
+```
+
+板子运行参数：
+
+```sh
+DASH_URL=http://192.168.137.1:8000/ingest NODE=milky-a setsid python3 capture_beta.py >/root/beta2.log 2>&1 </dev/null &
+```
+
+**落盘**（`D/data/raw/infer/milky-a_20261201.jsonl`，一行一帧）：
+
+```json
+{"ts_rx":1796120661.067,"node":"milky-a","raw":{"type":"infer","node":"milky-a","ts":1796120661.248,"count":0,"age_s":5.4}}
+{"ts_rx":1796120770.5,"node":"milky-a","raw":{"type":"infer","node":"milky-a","ts":...,"count":1,"age_s":0.8}}
+```
+
+**count 与现场动作对应**（近 30 帧统计）：`count=1` 出现 6 次、`count=0` 24 次，
+其中 `18:26:10` 那帧 `count=1 / age_s=0.8` 与"人站到镜头前"同一时刻，
+`18:26:12` 恢复 `count=0`。
+
+**页面**：「视觉人数」一栏从 `0 人（3 分钟前）` 变为 `1 人（0.8 秒前）`。
+
+### 顺带拿到的两个数
+
+| 项 | 值 | 用途 |
+|---|---|---|
+| 时钟偏差 | **−0.17 s** | `02 §4.3`「两板 NTP 校时、时间可比」的量化证据（此前只有 `ps \| grep ntpd`） |
+| 帧完整性 | 起 UNO 桥接前 0.0%，之后正常 | 说明该指标只统计 `@E`，`infer` 不参与 |
+
+### 过程中踩的坑
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 人站前面但 `count` 一直 0 | **摄像头镜头盖没打开** | 开盖 |
+| 看板 `视觉人数` 不变 | 板子 `infer` 被旧版 app.py 拒收（HTTP 200 + ok=false） | 拉 D 的 `6cca21c`/`1fbb6b4` 后正常 |
+| `raw/infer` 不生成 | 没加 `--save-infer` | 实验期必须加 |
+
+### 对实验二的意义
+
+实验二要做「视觉计数 vs 光电真值」的逐 run 对照，现在两侧都有了可回溯的原始数据：
+
+| 侧 | 落盘位置 | 帧来源 |
+|---|---|---|
+| 视觉 | `raw/infer/<node>_<date>.jsonl` | `infer`（需 `--save-infer`） |
+| 光电真值 | `raw/count/<node>_<date>.jsonl` | `count`（D 在 `1fbb6b4` 里连带落盘） |
+
+两边都是"一行一帧、只增不改"，可按 `ts_rx` 对齐做逐 run 对照。
