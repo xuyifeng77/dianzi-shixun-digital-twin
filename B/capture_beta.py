@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 beta_count_report.py —— β 架构采集（真实人数版）
@@ -65,11 +65,25 @@ _state = {"count": None, "t_last": 0.0, "lines": 0}
 _lock = threading.Lock()
 
 
+_POST_REJECT_WARNED = set()
+
 def post(obj):
     body = json.dumps(obj, ensure_ascii=False).encode()
     req = urllib.request.Request(DASH_URL, data=body,
                                  headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=2).read()
+    resp = urllib.request.urlopen(req, timeout=2).read()
+    # 看板对不认识的 type 会返回 HTTP 200 + {"ok": false, ...}，
+    # 只看 HTTP 状态会把「被静默丢弃」当成成功，所以这里解析响应体。
+    try:
+        r = json.loads(resp.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        return
+    if r.get("ok") is False:
+        typ = str(obj.get("type", ""))
+        if typ not in _POST_REJECT_WARNED:
+            _POST_REJECT_WARNED.add(typ)
+            print("[reject] 看板拒绝 type=%r：%s（同类只提示一次）"
+                  % (typ, r.get("error", "?")), flush=True)
 
 
 def handle_line(line):
