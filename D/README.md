@@ -13,9 +13,9 @@
 | 4 | 实验一：α/β × N=1,2，"带宽 vs 节点数"曲线 | [`data/exp1/`](data/exp1/) + [`figs/`](figs/) | ✅ **11-29 四组数据转录入库、F1 出图**；F2/F3 待补 CPU/时延两列 |
 | 5 | 实验二：12 组 × 10 人次 = 120 人次，含真值 | [`实验二排期表-120人次-2026-11-29.md`](实验二排期表-120人次-2026-11-29.md)、`data/exp2/` | 排期表 ✅ 11-29；数据未采（UNO 未到 + 人手） |
 | 6 | 实验三：防尾随判定 | [`实验三-防尾随判定口径-2026-11-29.md`](实验三-防尾随判定口径-2026-11-29.md)、`data/exp3/` | 口径 ✅ 11-29（`tailgate`/`@R` 双路）；数据未采（需 UNO） |
-| 7 | `clean.py` 数据校验与清洗 | [`tools/clean.py`](tools/clean.py)（14 条） | ✅ **12-01 复跑：FAIL 0 · PASS 7 · WARN 8**（纯数据集）；带 `--samples` 读 208 条旧样本时 **PASS 9 · WARN 7** |
+| 7 | `clean.py` 数据校验与清洗 | [`tools/clean.py`](tools/clean.py)（445 行，14 条） | ✅ 11-29 实跑：**FAIL 0 · PASS 7 · WARN 8**（WARN 全是"实验二未采/无 events/无 MANIFEST"） |
 | 8 | 报告 5 张图 + PPT 数据页 | [`figs/`](figs/) | F1 ✅ 11-29；F2/F3 待补测，F4/F5 待实验二三 |
-| 9 | 报告第 6/7 章 + 附录 | [`报告-第6-7章-初稿-2026-12-01.md`](报告-第6-7章-初稿-2026-12-01.md) | **12-01 已出 v0.1**：§7.1 有真数据（四组带宽）、§6 全章、附录 A 复算命令 / B 契约索引；§7.2/§7.3 方法+表框架；§7.5 F2/F3/F5 标"未取得" |
+| 9 | 报告第 6/7 章 + 附录 | 报告正文 | 12-02（依赖实验二/三数据；无 UNO 需降级） |
 
 ## 二、本文件夹文件
 
@@ -30,13 +30,11 @@
 | [`实验记录表-v1.2.md`](实验记录表-v1.2.md) | **现场记录表 v1.2b**：心跳 6 s 异常/30 s 离线、`frames_expected = duration_s/2`、33 ms 口径作废 | **现行** |
 | [`实验二排期表-120人次-2026-11-29.md`](实验二排期表-120人次-2026-11-29.md) | **实验二排期（74 行）**：12 组 × 10 人次、谁记时谁按真值、每天可做组数、无 UNO 的降级顺序 | 11-29 新建 |
 | [`实验三-防尾随判定口径-2026-11-29.md`](实验三-防尾随判定口径-2026-11-29.md) | **实验三口径（79 行）**：`tailgate` 帧 vs `@R` 拒绝样本、误报/漏报定义、判定阈值、无 UNO 时只能做主机仿真 | 11-29 新建 |
-| [`报告-第6-7章-初稿-2026-12-01.md`](报告-第6-7章-初稿-2026-12-01.md) | **报告第 6 章（数据与看板）+ 第 7 章（实验）+ 附录 A/B**：§7.1 四组带宽真数据与三条结论（β 少 3 个数量级、单节点带宽与 N 无关、β 实测比估算高 6.4 倍）、§6 看板落盘与事件映射、14 条校验基线、附录 A 四条复算命令 | 12-01 新建 v0.1 |
 | [`README-看板.md`](README-看板.md) | **看板说明**：起法、三页面、`/ingest`、落盘目录、v1.5 收帧形状、11-26 结构修复 | 现行 |
 | [`app.py`](app.py) / [`mock_feed.py`](mock_feed.py) | 看板本体（纯标准库）＋ 假数据发生器 | D3 完成；11-26 修数据根与节点表 |
 | `templates/` `static/` | 单页骨架 + 深色主题 + 自绘 canvas 脚本（app.py 按此路径读取） | 11-26 归位 |
-| [`data/exp1/README.md`](data/exp1/README.md) | **exp1 口径说明**：`node` 列按 A/24 §三 移出 canonical、`tx_bytes` 全 NA（`#bw_measured`）、未测列全 NA、归一规则 | 12-01 更新 |
-| [`data/exp1/summary_exp1.csv`](data/exp1/summary_exp1.csv) | **canonical 27 列**（契约 §2，不含 `node`），18 个 run 逐行 | 12-01（A/24 §三 后） |
-| [`data/exp1/summary_exp1_by_node.csv`](data/exp1/summary_exp1_by_node.csv) | **节点级明细**（`run_id,node,arch,n_nodes,run,ts_start,duration_s,tx_bytes,bw_Bps,note`），`node` 只在这张表出现 | 12-01 新建 |
+| [`data/exp1/README.md`](data/exp1/README.md) | **exp1 口径说明**：`node` 列待 A 裁、`tx_bytes` 全 NA、未测列全 NA、归一规则 | 11-29 新建 |
+| [`data/exp1/summary_exp1.csv`](data/exp1/summary_exp1.csv) | 18 个 run 逐行明细（27+1 列，含追加 `node` 列） | 11-29 |
 | [`data/exp1/summary_exp1_by_group.csv`](data/exp1/summary_exp1_by_group.csv) | 4 行组级汇总：α N=1 **1,040,964** / N=2 **2,081,240**；β N=1 **431** / N=2 **856** B/s | 11-29 |
 | [`data/clean/samples_normalized.jsonl`](data/clean/samples_normalized.jsonl) | 208 条归一化样本（给契约 3 / 看板的干净输入） | 11-29 |
 | [`data/clean/summary_exp2_missing.csv`](data/clean/summary_exp2_missing.csv) | 实验二缺项表（13 行） | 11-29 |
@@ -45,18 +43,19 @@
 | [`tools/clean.py`](tools/clean.py) | 14 条校验 + 清洗（445 行） | 11-29；实跑 0 FAIL |
 | [`tools/transcribe_exp1.py`](tools/transcribe_exp1.py) | exp1 四组转录（143 行） | 11-29 |
 | [`tools/make_f1.py`](tools/make_f1.py) | F1 对数轴柱状图（80 行） | 11-29 |
-| [`figs/F1-带宽.png`](figs/F1-带宽.png) | **F1 带宽 vs 节点数**：1,040,964 / 2,081,240 / 431 / 856 B/s，误差棒 n=3（max−min） | 12-01 重出：标题已按 A/24 §五 改"上行带宽（N=2 为两节点合计）" |
-| `figs/.gitkeep` | 图目录占位（原 `figures/` 已并入，见下） | 12-01 合并 |
-| [`../handoff/D.md`](../handoff/D.md) | 交接卡（做到哪 / 下一步 / 卡点 / 口径一句话） | 12-01 更新 |
+| [`figs/F1-带宽.png`](figs/F1-带宽.png) | **F1 带宽 vs 节点数**：1,040,964 / 2,081,240 / 431 / 856 B/s，误差棒 n=3 | 11-29（154 KB）；图注"单节点"与 N=2 合计口径待改 |
+| `figs/F` | 误建的 2 字节空文件（内容仅换行） | **待删**（由 D 自删，A 不动） |
+| `figures/` | 空壳（仅 `.gitkeep`），与 `figs/` 重复 | 待 D 决定并入 `figs/` |
+| [`../handoff/D.md`](../handoff/D.md) | 交接卡（做到哪 / 下一步 / 卡点 / 口径一句话） | 11-27 更新 |
 
 > 已移除：`dashboard/`（拆平到 D 根）、`data/README.md`（目录口径并入契约 3 §1 与 `README-看板.md`）、契约 3 v1.0候选.docx、实验记录表.docx。
 
 ## 三、开工顺序
 
 1. 先跑看板：`cd D && python app.py --mock`（等价于"起服务 + 内置假数据"，落盘切到 `D/data/mock/`），三页都看得懂再往下做（[`README-看板.md`](README-看板.md) §一）。
-2. 跑数据校验：`python D/tools/clean.py`，当前基线 **0 FAIL / 7 PASS / 8 WARN**（纯数据集）；加 `--samples ../B/samples/ingest_2026-11-25.jsonl --write-normalized data/clean/samples_normalized.jsonl` 时 **9 PASS / 7 WARN**。WARN 不许掩盖，逐条对应"实验二未采/无 events/无 MANIFEST"。
+2. 跑数据校验：`python D/tools/clean.py`，当前基线 **0 FAIL / 7 PASS / 8 WARN**；WARN 不许掩盖，逐条对应"实验二未采/无 events"。
 3. 读 [`契约3-签字页.md`](契约3-签字页.md) §二 12 条 —— 这就是别人填表时会问的全部问题；再用 [`04-实验设计.md`](04-实验设计.md) 的表格把字段名逐字核一遍。
-4. exp1 三个口径 **11-30 已由 A 裁**（[`../A/24 §三/§四`](../A/24-决策记录-tailgate与exp1口径-2026-11-30.md)）：`node` 列不进 canonical（已移入 `summary_exp1_by_node.csv`）、`tx_bytes=NA` 合法（等 B 补 18 个）、聚合只认组级 2,081,240/856。**不需要再问 A。**
+4. exp1 三个口径等 A 裁：`node` 列是否进契约 3 §2、18 个 `tx_bytes` 是否让 B 补、聚合用组级 2,081,240/856（D）还是各节点中位数相加 2,081,365/854（B）。
 
 ## 四、数据纪律（违反一次，数据全部作废）
 
@@ -75,4 +74,4 @@
 - 不动 A/B/C 的文件；口径有疑问找 A 拍板。
 - 交接卡：`handoff/D.md`（CSV 列义、实验二流程、看板跑法）。
 
-> README 更新：2026-12-01 二更（`共享/18` 首次填写：§1 快照 14 项、§3 八条构造帧自检全过、§4 前三项停喂帧实测 6 s/30 s、§5 记 4 条异常；`app.py` 补 `infer` 第 7 类；报告第 6/7 章初稿 v0.1）；12-01（A/24 §三/§五 落地：exp1 canonical 去 `node` + 出 `by_node`、F1 标题改"N=2 为两节点合计"、删 `figs/F`、`figures/` 并入 `figs/`、`clean.py` 复跑基线）；11-30 补 exp1 四组数据/F1/clean.py/排期表/实验三口径。
+> README 更新：2026-11-30（补 exp1 四组数据/F1/clean.py/排期表/实验三口径；`figures/` 实为 `figs/`，旧条目已纠正）。

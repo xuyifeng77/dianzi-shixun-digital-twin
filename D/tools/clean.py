@@ -32,19 +32,13 @@ BUZZER = {"hazard": "1000/500", "caution": "150/2850", "deny": "80x2/400", "NA":
 EVENT_SRC = {"SMOKE", "FLAME", "TEMP", "HUM", "DOOR", "CARD", "HEARTBEAT"}
 EVENT_KIND = {"alarm", "clear", "deny", "heartbeat"}
 FORBIDDEN_COLS = ("freq_hz", "tone")            # 契约 3 §6：有源蜂鸣器没有频率量
-# canonical 列集 = 契约 3 §2（27 列，**不含 `node`**；A/24 §三 裁定 node 只进
-# summary_exp1_by_node.csv）。这里若把 `node` 列进来，逐行空值校验会因为"CSV 没这列"
-# 把 18 行全判 FAIL —— 11-29 初版就踩过这个坑。
 EXP1_COLS = [
-    "run_id", "ts_start", "ts_end", "duration_s", "arch", "n_nodes", "run",
+    "run_id", "ts_start", "ts_end", "duration_s", "arch", "n_nodes", "run", "node",
     "tx_bytes", "bw_Bps", "frame_count", "frames_rx", "frames_expected", "loss_pct",
     "fps", "node_fps", "rec_fps", "time_res_ms", "lat_e2e_ms", "lat_e2e_err_ms",
     "lat_pipe_ms", "infer_ms", "pc_cpu_pct", "cpu_scope", "duo_cpu_pct", "npu_pct",
     "dropped", "note",
 ]
-
-# 明细里允许出现、但不进 canonical 的列（有则校验、无则不要求）
-EXP1_OPTIONAL_COLS = ["node", "reboot_gap_s", "hardware"]
 
 # ---------------------------------------------------------------- 节点命名（契约 5）
 NODE_ALIAS = {
@@ -168,18 +162,14 @@ def check_conf_bool(rep, passes):
 
 
 def check_dup_run(rep, exp1):
-    """run_id 唯一性。canonical 表没有 `node` 列（A/24 §三）——此时只按 run_id 判重；
-    若某行带了 `node`（明细表形态），按 run_id + node 判重。"""
     seen = {}
     dup = []
-    has_node = any("node" in (r or {}) and str(r.get("node") or "").strip() for r in exp1)
     for r in exp1:
-        key = (r.get("run_id"), norm_node(r.get("node"))) if has_node else (r.get("run_id"),)
+        key = (r.get("run_id"), norm_node(r.get("node")))
         if key in seen:
             dup.append(key)
         seen[key] = True
-    label = "run_id + node" if has_node else "run_id"
-    rep.ok(8, "%s 无重复（%d 行）" % (label, len(exp1))) if not dup else \
+    rep.ok(8, "run_id + node 无重复（%d 行）" % len(exp1)) if not dup else \
         rep.fail(8, "重复行 %d 组：%s" % (len(dup), dup[:3]))
 
 

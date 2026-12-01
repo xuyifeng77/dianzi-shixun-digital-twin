@@ -81,9 +81,6 @@ $rtts = New-Object System.Collections.ArrayList
 $timeouts = 0
 
 for ($i = 1; $i -le $Count; $i++) {
-    # 关键：先清空接收缓冲，否则固件每 2 s 主动发的 @E 会被误当成"对 @Q 的响应"，
-    # 测出接近 0 ms 的假数（2026-12-01 实测踩过：20 次里有 8 次是这种）。
-    try { $sp.DiscardInBuffer() } catch { }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try { $sp.WriteLine("@Q") } catch { Write-Host "  写串口失败" -ForegroundColor Red; break }
 
