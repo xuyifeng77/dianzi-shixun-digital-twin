@@ -100,6 +100,11 @@
       var skew = (n.skew_s === null || n.skew_s === undefined) ? '—'
         : (n.skew_s > 0 ? '+' : '') + n.skew_s.toFixed(2) + ' s';
       var drop = (n.dropped || 0) + ' 帧 / 失败 ' + (n.post_failed || 0);
+      // 契约 4 §2 第 7 类：视觉人数只存内存，页面这一行是实验二"视觉 vs 光电"的对照点
+      var inf = n.infer && n.infer.count !== null && n.infer.count !== undefined
+        ? n.infer.count + ' 人' + (n.infer.age_s !== null && n.infer.age_s !== undefined
+          ? '（' + ago(n.infer.age_s) + '）' : '')
+        : '—';
       var el = document.createElement('div');
       el.className = 'card ' + n.status;
       el.innerHTML =
@@ -113,6 +118,7 @@
         '<div><dt>报警来源</dt><dd>' + txt(n.src_zh) + '</dd></div>' +
         '<div><dt>门磁</dt><dd>' + n.door_zh + (n.door_ago !== null ? '（' + ago(n.door_ago) + '）' : '') + '</dd></div>' +
         '<div><dt>本组人次</dt><dd>' + cnt + '</dd></div>' +
+        '<div><dt>视觉人数</dt><dd>' + inf + '</dd></div>' +
         '<div><dt>帧完整性</dt><dd>' + integ + '</dd></div>' +
         '<div><dt>复位 / 重启</dt><dd>rst=' + n.rst + ' · ' + n.reboots + ' 次</dd></div>' +
         '<div><dt>时钟偏差 / 丢帧</dt><dd>' + skew + ' · ' + drop + '</dd></div>' +
@@ -266,6 +272,12 @@
         });
         chart($(s.id), series, { unit: s.unit, min: 0, thresholds: s.th });
       });
+      // 第 7 类 infer：视觉人数（内存序列，不落表）—— 实验二"视觉 vs 光电"的曲线对照
+      var infSeries = names.map(function (n) {
+        var I = (state.infer_series || {})[n] || { ts: [], count: [] };
+        return { name: n, color: NODE_COLORS[n] || '#8fa3bf', pts: pts(I.ts, I.count) };
+      });
+      chart($('c-infer'), infSeries, { unit: '人次', min: 0, thresholds: [] });
     }
   }
 

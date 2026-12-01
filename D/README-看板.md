@@ -1,7 +1,9 @@
 # PC 看板（D3 mock 版）
 
 > 验收物：节点状态 / 实时曲线 / 报警时间线 三页 + 4 张截图 + 交接卡。
-> 现状：**D3 用 mock 数据跑通；`/ingest` 已按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
+> 现状：**D3 用 mock 数据跑通；`/ingest` 按 B 的 `duo_bridge_v1_5.py` 收帧形状实测通过（heartbeat / env / alarm / count / door / rfid / infer 七类）**。D6 接真流不需要改页面，只把喂数方从 `mock_feed.py` 换成 `duo_bridge_v1_5.py`。
+>
+> ⚠️ **12-01 更正（B 反馈 D9 后改的）**：11-30 及更早的 `app.py` **确实没有 `infer` 分支**——那时的实现在 `Store.ingest()` 末尾统一回 `{"ok": false, "error": "unknown type"}`，而 `do_POST()` 无论成败都回 HTTP 200，所以板子侧看不到拒收、β 的视觉人数进不了看板。现在两点都改了：①`infer` 真被接收（`store.infer` + 内存序列 `infer_series`，节点卡出"视觉人数"、曲线页出"视觉人数（β 推理）"图）；②**被拒的帧一律回 HTTP 400**（`ok=false` → 400），客户端能立刻发现。B 的 `capture_beta.py` 已按响应体打 `[reject]`。
 
 ## 一、怎么起（两个窗口 · A 复核第 5 条）
 
@@ -94,7 +96,7 @@ curl http://127.0.0.1:8000/api/health
 | `templates/index.html` | 单页骨架：总览条 + 三页签 + 6 个 canvas + 事件表 |
 | `static/style.css` | 深色主题 |
 | `static/dash.js` | 无框架、无 CDN、断网可用；每秒 fetch `/api/state`；canvas 自绘 |
-| `screenshots` | 4 张截图放在 **D 根**（`01-节点状态.png`、`02-实时曲线-环境.png`、`03-实时曲线-链路.png`、`04-报警时间线.png`）。⚠ 现有 4 张是 11-26 早版（页面显示 `nodeA .7`/`nodeB .8`），**节点名统一为 `milky-a…d` 后需重拍**（D 待办 D-6） |
+| `screenshots` | 4 张截图放在 **D 根**（`01-节点状态.png`、`02-实时曲线-环境.png`、`03-实时曲线-链路.png`、`04-报警时间线.png`），均为 **v1.1f 重拍版**（节点表 `milky-a .9` / `milky-b .10`） |
 
 ## 七、D6 接真流只改三处
 
@@ -156,6 +158,6 @@ stderr:[warn] alias nodeA -> milky-a（落盘用 milky-*，桥接侧 NODE 应改
 | `count` | `passes`（累计人次，uint16 上电清零） | 差分成本组人次；回退判重启 |
 | `door` | `open` 0/1 | 只更新状态页，不落事件表 |
 | `rfid` | `uid` `ok`；失败时附 `buzzer_level:"deny"` `pattern_ms:"80/120"` | `ok=false` 落 `deny`；**`pattern_ms` 一律按契约 `80x2/400` 落表**，与上报不符时计 `pattern_warn` |
-| `infer` | 契约 4 新增（B 已出 208 条真样本，只有这一类） | 暂存内存，D5 接契约 4 时再定落表 |
+| `infer` | `count`（视觉人数，可为 `null`）`age_s` `ts` | 更新节点卡"视觉人数"+ 内存序列（300 点，曲线页第 4 张图）；**默认不落表**（契约 4 §2 是"只暂存内存"），要留档加 `--save-infer` → `data/raw/infer/<node>_<YYYYMMDD>.jsonl` |
 
 > `ts` 用**看板收到时刻** `ts_rx`；节点 `ts` 只存 `ts_node`/`skew_s` 作诊断（契约 3 §0 v1.1d）。

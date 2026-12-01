@@ -53,6 +53,7 @@ WARN_S = 6.0             # 6 s 无新 @E = 链路异常（3 帧）
 OFFLINE_S = 30.0         # 30 s = 离线
 WINDOW_S = 300.0         # 曲线保留 5 min
 MOCK_MODE = False        # --mock 时置 True，仅用于页面标注“假数据”
+SAVE_INFER = False       # --save-infer 时才把 infer 帧落盘（契约 4 §2 默认只暂存内存）
 
 # ---- 契约 3 §6.1 三级语义（D3 默认口径，见契约 3 §6.2 注）----
 LEVELS = {
@@ -150,6 +151,8 @@ class Node:
         self.hb_dropped = 0                  # bridge 上报队列丢弃帧数
         self.hb_failed = 0                   # bridge POST 失败次数
         self.pattern_warn = 0                # 上报 pattern_ms 与契约不一致的次数
+        self.infer = None                    # 契约 4 §2 第 7 类 infer：只暂存，不落事件表
+        self.infer_series = deque(maxlen=300)  # (ts, count) 内存序列，给页面画人数曲线
 
     def seen(self, ts):
         if self.first_seen is None:
@@ -236,6 +239,28 @@ class Store:
 
     def _csv_file(self, day):
         return os.path.join(self._events_dir(), "%s.csv" % day)
+
+    def _infer_dir(self):
+        d = os.path.join(self.raw_dir, "infer")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def save_infer(self, ts, node, body):
+        """infer 帧落盘（**默认关闭**，`--save-infer` 才开）。
+
+        契约 4 §2 写的是"只暂存内存"，所以默认不落盘；要落盘需先由 A 改契约。
+        打开后与 env 同构：一行一帧，含 `ts_rx`，原样保留 body。
+        """
+        day = datetime.fromtimestamp(ts).strftime("%Y%m%d")
+        path = os.path.join(self._infer_dir(), "%s_%s.jsonl" % (node.name, day))
+        try:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"ts_rx": round(ts, 3), "node": node.name,
+                                    "raw": {k: v for k, v in body.items()
+                                            if k not in ("sim", "ts_pc")}},
+                                   ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError as e:
+            print("[warn] infer 落盘失败：%s" % e)
 
     def append_env(self, ts, node, body):
         """环境帧原样追加一行 JSONL：原始证据，只增不改（契约 3 §1）。"""
@@ -389,6 +414,22 @@ class Store:
                               "uid=%s" % uid)
                 return {"ok": True, "type": "rfid", "node": n.name, "ok": bool(ok)}
 
+            if typ == "infer":
+                # 契约 4 §2 第 7 类：β 边缘推理结果，**只暂存内存、不落事件表**
+                # （capture_beta.py 在板上直接 POST，不经 bridge）。
+                # 12-01 按 B 的 D9 反馈：另存一条内存序列给页面画人数曲线；
+                # 落盘（raw/infer/*.jsonl）默认关闭，因为契约 4 §2 写的是"只暂存内存"，
+                # 要落盘得先由 A 改契约（见 共享/18 §5 第 5 条）。
+                n.seen(ts)
+                cnt = num(body.get("count"))
+                n.infer = {"count": cnt, "age_s": num(body.get("age_s")), "ts": ts}
+                if cnt is not None:
+                    n.infer_series.append((ts, int(cnt)))
+                if SAVE_INFER:
+                    self.save_infer(ts, n, body)
+                return {"ok": True, "type": "infer", "node": n.name, "stored": True,
+                        "saved": bool(SAVE_INFER)}
+
             if typ in ("link", "metric"):
                 n.seen(ts)
                 n.link.append((ts, num(body.get("lat_ms")), num(body.get("bw_Bps")),
@@ -433,6 +474,8 @@ class Store:
                     "dropped": n.hb_dropped,
                     "post_failed": n.hb_failed,
                     "pattern_warn": n.pattern_warn,
+                    # 契约 4 §2 第 7 类：视觉人数（内存，不落表）
+                    "infer": n.infer,
                 })
             evs = sorted(self.events, key=lambda e: e["ts"], reverse=True)[:200]
             events = [{
@@ -448,7 +491,7 @@ class Store:
                 "pattern": e["pattern_ms"],
                 "note": e["note"],
             } for e in evs]
-            curves, links = {}, {}
+            curves, links, infer_series = {}, {}, {}
             lo = now - WINDOW_S
             for name, n in self.nodes.items():
                 pts = [p for p in n.series if p[0] >= lo]
@@ -465,6 +508,11 @@ class Store:
                     "lat": [p[1] for p in lp],
                     "bw": [p[2] for p in lp],
                     "cpu": [p[3] for p in lp],
+                }
+                ip = [p for p in n.infer_series if p[0] >= lo]
+                infer_series[name] = {
+                    "ts": [round(p[0], 3) for p in ip],
+                    "count": [p[1] for p in ip],
                 }
             online = sum(1 for x in nodes if x["status"] == "ok")
             alarm = sum(1 for x in nodes if x["lv"] >= 1)
@@ -483,6 +531,8 @@ class Store:
                 "events": events,
                 "curves": curves,
                 "links": links,
+                "infer_series": infer_series,
+                "save_infer": SAVE_INFER,
             }
 
 
@@ -583,7 +633,10 @@ class Handler(BaseHTTPRequestHandler):
             res = STORE.ingest(body, ip)
         except Exception as e:
             return self._send(500, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
-        return self._send(200, res)
+        # B（12-01）指出：以前无论 ok 与否都回 200，客户端永远看不到被拒。
+        # 现在按契约 4 §2 的"受理/拒收"语义分开：ok=false → 400，body 仍是同一份 JSON。
+        code = 200 if res.get("ok") else 400
+        return self._send(code, res)
 
 
 def main():
@@ -593,13 +646,16 @@ def main():
     ap.add_argument("--data", default=DEFAULT_DATA,
                     help="数据根，默认 D/data；--mock 时自动改到 <data>/mock，不污染 raw/")
     ap.add_argument("--mock", action="store_true", help="同时启动内置假数据（写 data/mock/）")
+    ap.add_argument("--save-infer", action="store_true",
+                    help="把 infer 帧也落盘到 raw/infer/（默认关：契约 4 §2 写的是只暂存内存）")
     args = ap.parse_args()
 
-    global STORE
+    global STORE, SAVE_INFER
     if args.mock:
         # A 的复核意见第 5 条：mock 不能污染 raw/
         args.data = os.path.join(args.data, "mock")
     STORE = Store(args.data)
+    SAVE_INFER = bool(args.save_infer)
 
     if args.mock:
         import mock_feed
@@ -616,6 +672,8 @@ def main():
     print("[dash] 数据根 %s" % args.data)
     print("[dash] 事件表 %s" % os.path.join(args.data, "raw", "events"))
     print("[dash] 环境原始 %s" % os.path.join(args.data, "raw", "env"))
+    print("[dash] infer 落盘 %s" % ("开 → " + os.path.join(args.data, "raw", "infer")
+                                    if SAVE_INFER else "关（契约 4 §2 只暂存内存；需要时加 --save-infer）"))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
