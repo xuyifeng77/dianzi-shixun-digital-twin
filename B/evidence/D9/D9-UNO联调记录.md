@@ -184,3 +184,298 @@ T5a  UNO↔PC(COM6)  n=20  min=7.0  median=17.1  max=38.8 ms  timeout=0
 
 > 实验二（`D/04 §3`）正式采集前，须先做一次"挡 10 次 = 涨 10"的定量验证，
 > 并记录每次的 `passes` 增量，作为真值可靠性的依据。
+
+
+---
+
+## 十、附：D 的看板（app.py）真机验证 —— 2026-12-01 顺带跑通
+
+> 这一节是 B 侧顺带做的跨岗验证，**不是 B 的交付物**，记录在此便于 D 复用。
+
+**背景**：D 的看板一直只有 mock 验证，从没接真帧。原因不是代码问题，是本机 `python` 是
+Windows 应用商店占位符（`WindowsApps\python.exe`，不执行任何代码）。
+
+**做法**：用 DSH 自带的真 Python（3.12.14）直接跑 `D/app.py`，不装任何东西。
+
+```powershell
+& "<bundled-python>\python.exe" app.py --port 8091 --data <临时目录>
+```
+
+**结果**（全部符合契约 3）：
+
+| 检查 | 结果 |
+|---|---|
+| 首页 `/` | HTTP 200，4435 B，title = `四目边缘 · 实验室数字孪生 · PC 看板` |
+| `/api/health` | `{"ok": true, ...}` |
+| `/api/state` | 200，键含 `nodes/events/curves/links/online/alarms/events_today/warn_s/offline_s/hb_interval/mock` |
+| POST `/ingest`（env/count/heartbeat/alarm/rfid） | 全部 HTTP 200 |
+| 落盘 `raw/env/milky-a_<date>.jsonl` | 一行一帧，结构 `{"ts_rx":…,"node":…,"raw":{原帧}}` |
+| 落盘 `raw/events/<date>.csv` | 7 列；`@R` 失败 → `event=deny,src=CARD,pattern=80x2/400,note=uid=…`；`@A,1,SMOKE` → `alarm/caution/150/2850` |
+| 路由 | 只有 `/`、`/api/state`、`/api/health`、`/static/*` —— 三页是**同一页的 tab**，不是独立 URL（试 `/events` 会 404，属正常） |
+
+**给 D 的两点**：
+
+1. 看板代码没问题，**装上 Python 就能跑**；`duo_bridge_v1_5.2` 的 7 类帧形状与它完全对得上。
+2. `D/tools/clean.py`（14 条校验）在仓库里没找到，这是 D6 的交付物；
+   建议在真流接入后立刻用它跑一遍 `raw/`，否则"14 条校验"仍停留在文档层面。
+
+
+---
+
+## 十一、跨岗发现：D 的看板（app.py）不处理 `infer` 帧（2026-12-01）
+
+### 现象
+
+板子按 `DASH_URL=http://192.168.137.1:8000/ingest NODE=milky-a` 跑 `capture_beta.py`，
+日志里**没有任何 `[post]` 报错**，但看板侧：
+
+- `D/data/raw/env/` 与 `raw/events/` 里没有新文件
+- `/api/state`：`online=0`、`total=1`、`curves.prob` 为空
+- 页面数据不动
+
+### 定位（同一时刻对同一看板交替 POST）
+
+```
+POST {"type":"infer","node":"milky-a",...}
+  -> HTTP 200  {"ok": false, "error": "unknown type", "type": "infer"}
+
+POST {"type":"env","node":"milky-a",...}
+  -> HTTP 200  {"ok": true, "type": "env", "node": "milky-a"}
+```
+
+`D/app.py` 的 `Store.ingest()` 只实现这几个分支：
+
+```
+heartbeat | env | alarm | count | door | rfid(card) | link(metric)
+```
+
+**没有 `infer`**，落到末尾 `return {"ok": False, "error": "unknown type", "type": typ}`。
+而 `do_POST()` 无论 ok 与否都 `_send(200, res)`，**所以客户端看不到失败**。
+
+### 影响
+
+| 影响面 | 说明 |
+|---|---|
+| 契约 4 | `infer` 是 7 类消息之一，看板未实现 → 契约与实现不一致 |
+| β 架构的核心产出 | 「视觉人数」进不了看板，三页里看不到人数曲线 |
+| 实验二 | 视觉计数 vs 光电真值的对照需要两边都落表，缺一半 |
+| `D/README-看板.md` | 写着「`/ingest` 已按 duo_bridge_v1_5.py 收帧形状实测通过（…/infer）」，与实际不符 |
+
+### B 侧已做的保护（提交随本次）
+
+`B/capture_beta.py` 的 `post()` 现在会**解析响应体**，遇到 `{"ok": false}` 打一次：
+
+```
+[reject] 看板拒绝 type='infer'：unknown type（同类只提示一次）
+```
+
+> 之前只看 HTTP 状态码，会把「被静默丢弃」当成成功——这是本次能迅速定位的关键。
+
+### 建议 D 侧的改法（三处）
+
+1. `Store.ingest()` 加 `infer` 分支：更新节点最近人数与 `age_s`，写曲线（可不落 `raw/env`，
+   建议另存 `raw/infer/<node>_<date>.jsonl` 或在 `raw/env` 同构存放，口径由 D 定）。
+2. `do_POST()` 对 `ok=false` 返回 **4xx**（如 400），否则客户端永远不知道被拒。
+3. 更正 `D/README-看板.md` 里「infer 已实测通过」的表述。
+
+### 备注
+
+`count`（U 型光电）是**能进看板**的（走 UNO → bridge → `/ingest`），
+所以「实验二的真值侧」没问题，缺的是「视觉侧」的落表。
+
+
+### 11.4 修复后复核（B 侧，2026-12-01 18:2x，app.py 提交 1fbb6b4）
+
+用 `--save-infer` 起在临时端口，逐条 POST：
+
+| 请求 | 结果 |
+|---|---|
+| `{"type":"infer",...,"count":1,"age_s":0.2}` | `200 {"ok":true,"stored":true,"saved":true}` |
+| `{"type":"count",...,"passes":38}` | `200 {"ok":true,"count":38}` |
+| `{"type":"env",...}` | `200 {"ok":true}` |
+| `{"type":"tailgate",...}`（未知类型） | **400**（契约 4 §2 的"拒收"语义已生效） |
+
+落盘（全部符合契约 3 的"原始帧只增不改"）：
+
+```
+raw/infer/milky-a_20261201.jsonl   {"ts_rx":…,"node":"milky-a","raw":{"type":"infer","count":1,"age_s":0.2}}
+raw/count/milky-a_20261201.jsonl   {"ts_rx":…,"node":"milky-a","count_raw":38,"count":38}
+raw/env/milky-a_20261201.jsonl     {"ts_rx":…,"node":"milky-a","raw":{"type":"env",…}}
+```
+
+`/api/state`：`online=1`、`save_infer=true`、节点含 `infer=@{count;age_s;ts}`。
+
+**结论**：契约 4 的 7 类消息，看板侧现已全部实现；`infer` 落盘通过 `--save-infer` 开关控制
+（默认关，实验期打开）。B 侧的 `[reject]` 提示保留——以后再出现类似"契约没实现"的情况能立刻发现。
+
+
+---
+
+## 十二、端到端打通：Duo 视觉人数 → D 的真看板（2026-12-01 18:2x）
+
+### 结论
+
+**β 架构的核心产出（视觉人数）第一次进了真看板**，链路完整：
+
+```
+Duo 摄像头 → sample_vi_fd（SCRFD 推理）→ capture_beta.py → HTTP POST
+          → D/app.py（--save-infer）→ raw/infer/*.jsonl + 页面「视觉人数」
+```
+
+### 现场证据
+
+看板运行参数：
+
+```powershell
+python app.py --port 8000 --save-infer
+```
+
+板子运行参数：
+
+```sh
+DASH_URL=http://192.168.137.1:8000/ingest NODE=milky-a setsid python3 capture_beta.py >/root/beta2.log 2>&1 </dev/null &
+```
+
+**落盘**（`D/data/raw/infer/milky-a_20261201.jsonl`，一行一帧）：
+
+```json
+{"ts_rx":1796120661.067,"node":"milky-a","raw":{"type":"infer","node":"milky-a","ts":1796120661.248,"count":0,"age_s":5.4}}
+{"ts_rx":1796120770.5,"node":"milky-a","raw":{"type":"infer","node":"milky-a","ts":...,"count":1,"age_s":0.8}}
+```
+
+**count 与现场动作对应**（近 30 帧统计）：`count=1` 出现 6 次、`count=0` 24 次，
+其中 `18:26:10` 那帧 `count=1 / age_s=0.8` 与"人站到镜头前"同一时刻，
+`18:26:12` 恢复 `count=0`。
+
+**页面**：「视觉人数」一栏从 `0 人（3 分钟前）` 变为 `1 人（0.8 秒前）`。
+
+### 顺带拿到的两个数
+
+| 项 | 值 | 用途 |
+|---|---|---|
+| 时钟偏差 | **−0.17 s** | `02 §4.3`「两板 NTP 校时、时间可比」的量化证据（此前只有 `ps \| grep ntpd`） |
+| 帧完整性 | 起 UNO 桥接前 0.0%，之后正常 | 说明该指标只统计 `@E`，`infer` 不参与 |
+
+### 过程中踩的坑
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 人站前面但 `count` 一直 0 | **摄像头镜头盖没打开** | 开盖 |
+| 看板 `视觉人数` 不变 | 板子 `infer` 被旧版 app.py 拒收（HTTP 200 + ok=false） | 拉 D 的 `6cca21c`/`1fbb6b4` 后正常 |
+| `raw/infer` 不生成 | 没加 `--save-infer` | 实验期必须加 |
+
+### 对实验二的意义
+
+实验二要做「视觉计数 vs 光电真值」的逐 run 对照，现在两侧都有了可回溯的原始数据：
+
+| 侧 | 落盘位置 | 帧来源 |
+|---|---|---|
+| 视觉 | `raw/infer/<node>_<date>.jsonl` | `infer`（需 `--save-infer`） |
+| 光电真值 | `raw/count/<node>_<date>.jsonl` | `count`（D 在 `1fbb6b4` 里连带落盘） |
+
+两边都是"一行一帧、只增不改"，可按 `ts_rx` 对齐做逐 run 对照。
+
+
+## 十三、宿舍环境全量联调：双板 + UNO + 真看板 + 画面（2026-12-01 22:19–23:10）
+
+> 环境：宿舍（路由器 `192.168.5.0/24`，MAC 绑定仍在）
+> 组成：PC `192.168.5.5` + milky-a `192.168.5.9` + milky-b `192.168.5.10` + UNO（挂 milky-a）
+
+### 13.1 最终稳定的拓扑
+
+```
+milky-a（主节点）
+  ├─ 视觉：capture_beta.py → infer（人数）
+  ├─ 视频：camera-test.sh 的 RTSP → 看板 /stream/CAM-01（MJPEG，8 fps）
+  └─ 环境：UNO → duo_bridge_v1_5.py → env / heartbeat / count / alarm
+
+milky-b（副节点）
+  └─ 视觉：capture_beta.py → infer（人数）
+     （不挂视频，见 §13.4）
+```
+
+**这正是答辩的演示形态：主节点出画面，副节点出数据。**
+
+### 13.2 数据量（22:19–23:10，约 50 分钟）
+
+| 落盘文件 | 行数 |
+|---|---|
+| `raw/infer/milky-a_20261201.jsonl` | 1637 |
+| `raw/infer/milky-b_20261201.jsonl` | 1163 |
+| `raw/env/milky-a_20261201.jsonl` | 1488（UNO，2 s/帧） |
+| `raw/count/milky-a_20261201.jsonl` | 3 |
+| `raw/events/20261201.csv` | 16（alarm 8 + clear 7 + 表头 1） |
+
+看板侧：`online = 2/2`、`milky-a` 帧完整性 **100%**、`milky-b` 完整性 0%（无 UNO，符合口径）。
+
+### 13.3 顺带修掉 D 看板 `/stream` 的三处缺陷
+
+详见 `B/evidence/D9/给D-看板stream三处修改.md`（已提交 `edd2b5b`）。摘要：
+
+| # | 缺陷 | 表现 | 改法 |
+|---|---|---|---|
+| 1 | `-stimeout` 在 ffmpeg 9 已删除 | ffmpeg 启动即 `Option not found` | `-timeout` |
+| 2 | `-rtsp_transport tcp` 打崩板子 | 板子 `sample_vi_fd` 退出，连数据都停 | `udp` |
+| 3 | `stderr=PIPE` 从不读取 | **HTTP 200、进程活着、日志无错，但 0 字节** | `DEVNULL` 或起线程 drain |
+
+改完后：两路 8 fps、两块板 `infer` 全程 0–2 秒一条，90 秒以上稳定。
+
+### 13.4 新发现：拉流会把弱板的 VPSS 压死（`0xc006800e`）
+
+**现象**（milky-b，挂了 CAM-03 拉流）：
+
+```
+[cam] CVI_VPSS_GetChnFrame failed with 0xc006800e
+[cam] Exit TDL thread
+[cam] Exit encoder thread
+[cam] RTSP client disconnected from: 192.168.5.5
+[cam] 子进程退出码 = 0
+[beta] 已发送 552 条；共解析到 122 次 face count；运行 1126 秒
+```
+
+- 时间点：`23:01:11`，正好在人脸检出（`count=1`）之后
+- `free -m`：**115 MB 空闲** → **不是内存问题**
+- `0xc006800e` = VPSS 取帧超时/缓冲空
+- 中间件主动 `destroy`，`sample_vi_fd` 退出（**退出码 0，不是崩溃**），`capture_beta.py` 读到 EOF 后正常退出
+
+**因果链**：
+
+```
+ffmpeg 拉流转码（30 fps → 8 fps MJPEG）
+  → 板子 RTSP 编码线程被拖住
+  → VENC/VPSS 通道缓冲耗尽
+  → GetChnFrame 超时 0xc006800e
+  → 中间件 destroy → 采集进程退出
+```
+
+**对照实验（决定性）**：
+
+| 配置 | 露脸 30 秒后的结果 |
+|---|---|
+| milky-b **挂 CAM-03 拉流** | `23:01:11` 断流（断点正是 `count=1`） |
+| milky-b **不挂画面** | `23:06:17` 检出 `count=1`，**至今未断**（行数 552 → 1163 持续增长） |
+
+结论：**断流是"拉流 + 检测"叠加把 VPSS 压垮，不是人脸检测本身有问题。**
+
+### 13.5 演示边界的口径（写进报告可直接用）
+
+| 节点 | 能力 | 说明 |
+|---|---|---|
+| **milky-a（主）** | 推理 + 视频 + UNO | 全部功能 |
+| **milky-b（副）** | 仅推理（数据） | 再叠一路 RTSP 拉流会使 VPSS 取帧超时、采集自退 |
+
+这不是缺陷，是**资源分配**：256 MB 的板子同时做"采集 + 推理 + H.265/264 编码推流 + 转码客户端"
+超出了它的 VPSS 带宽。答辩时按"主节点出画面、副节点出数据"讲，比"四路画面"更真实。
+
+### 13.6 建议给 D 的加固项
+
+1. `/stream` 加**帧超时看门狗**：`_pump()` 里记录最后收帧时刻，超过 5 s 无新帧就
+   `stop(cam_id)` 并打告警——这样"200 但 0 字节"这类静默失败能自动暴露。
+2. 拉流端限流：`STREAM_FPS` 已 8，但**拉流本身对板子仍是负担**；
+   若现场只用主节点画面，建议 `--camera` 只登记主节点，副节点留 `pending`。
+
+### 13.7 建议给自己（B）的加固项
+
+`capture_beta.py` 目前是"camera 子进程一退，自己也退"。可加**自动重启**：
+子进程退出 → 等 3 s → 重起，最多 3 次。这样偶发 VPSS 失败不会让整条数据链断掉。
+（本次未做，列入待办。）
