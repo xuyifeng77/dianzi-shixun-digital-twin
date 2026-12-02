@@ -50,7 +50,7 @@ except Exception:
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = HERE                                      # D/（app.py 就在 D 根；旧 dashboard/ 子目录已废）
 DEFAULT_DATA = os.path.join(ROOT, "data")
-DASH_VERSION = "v3.1-2026-12-01"                 # v3.1：B 复测三处修复（udp/stderr 排空/看门狗）
+DASH_VERSION = "v3.2-2026-12-02"                 # v3.2：主题（深/浅 + 9 套配色）
 
 # ---- 契约 3 v1.1f §1.1：节奏与超时（唯一权威，别改成分数）----
 HB_INTERVAL = 2.0        # @E 2 s / 帧
@@ -969,7 +969,7 @@ def frame_to_body(line, node=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "dsh-dashboard/3.1"
+    server_version = "dsh-dashboard/3.2"
 
     def log_message(self, fmt, *args):   # 静音：每帧一条日志会淹掉控制台
         pass

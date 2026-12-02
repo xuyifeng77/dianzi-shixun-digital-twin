@@ -1,4 +1,5 @@
-/* 四目边缘 · 监控看板 v3.1 前端（RTSP 默认 udp、stderr 排空与停滞看门狗由后端处理）
+/* 四目边缘 · 监控看板 v3.2 前端（RTSP 默认 udp、stderr 排空与停滞看门狗由后端处理）
+ * 主题：◐ 面板由 theme.js 提供 9 套配色 + 深/浅，canvas 颜色读 CSS 变量。
  * 数据全部来自 GET /api/state 与 GET /api/cameras；本文件不产生任何写入。
  * 布局：左右/上下分隔可拖动（localStorage 记忆）；每个卡片可单窗放大（⤢ / Esc 还原）。
  * 画面：窗口数量 = 实际连通路数；点窗口在卡内铺满（再点/Esc 还原）；⛶ 进浏览器全屏。
@@ -8,7 +9,21 @@
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
-  var COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#f59e0b"];
+  var FALLBACK_LINES = ["#38bdf8", "#a78bfa", "#34d399", "#f59e0b"];
+  function cssVar(name, fb) {
+    var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+    return (v && v.trim()) || fb;
+  }
+  function chartColors() {
+    return {
+      grid: cssVar("--chart-grid", "rgba(255,255,255,.055)"),
+      axis: cssVar("--chart-axis", "#5c6f8a"),
+      lines: [cssVar("--info", FALLBACK_LINES[0]), cssVar("--violet", FALLBACK_LINES[1]),
+        cssVar("--ok", FALLBACK_LINES[2]), cssVar("--warn", FALLBACK_LINES[3])],
+      danger: cssVar("--danger", "#f04a4a"),
+      warn: cssVar("--warn", "#f59e0b")
+    };
+  }
   var LV_ZH = { hazard: "危险", caution: "注意", deny: "拒绝", clear: "解除" };
   var MAXPTS = 300;              // 前端自采样：1 s 一次 ≈ 5 min
   var hist = {};                 // {node: {skew: [...], integ: [...]}}
@@ -98,6 +113,7 @@
     if (e.key !== "Escape") return;
     // 浏览器全屏由浏览器自己退出（Esc），这里不要抢
     if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    if ($("themePop").classList.contains("open")) { closeTheme(); return; }
     if (camFocus) { setFocus(null); return; }
     var z = document.querySelector(".card.zoom");
     if (z) {
@@ -418,7 +434,7 @@
           ? '<span class="ic">▣</span>已登记 ' + configured + ' 路源，正在连接…' +
             '<span class="sub2">连上后自动出现窗口；失败原因见下方</span>'
           : '<span class="ic">▣</span>未配置画面源' +
-            '<span class="sub2">用 --camera CAM-01=rtsp://192.168.137.49/h264 启动</span>');
+            '<span class="sub2">用 --camera CAM-01=rtsp://192.168.5.9/h264 启动</span>');
     } else {
       empty.style.display = "none";
     }
@@ -510,27 +526,30 @@
     var g = cv.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
+    var C = chartColors();
     var pad = { l: 6, r: 6, t: 14, b: 8 }, W = w - pad.l - pad.r, H = h - pad.t - pad.b;
     var mn = opt.min, mx = opt.max;
-    g.strokeStyle = "rgba(255,255,255,.055)"; g.lineWidth = 1;
+    g.strokeStyle = C.grid; g.lineWidth = 1;
     for (var i = 0; i <= 3; i++) {
       var y = pad.t + H * i / 3;
       g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + W, y); g.stroke();
     }
-    g.font = "9px Consolas,monospace"; g.fillStyle = "#5c6f8a"; g.textAlign = "left";
+    g.font = "9px Consolas,monospace"; g.fillStyle = C.axis; g.textAlign = "left";
     g.fillText(mx.toFixed(opt.fix || 0), pad.l + 1, pad.t + 7);
     g.fillText(mn.toFixed(opt.fix || 0), pad.l + 1, pad.t + H - 1);
     if (opt.thr != null) {
       var ty = pad.t + H * (1 - (opt.thr - mn) / (mx - mn));
-      g.strokeStyle = opt.thrColor || "rgba(240,74,74,.55)";
+      g.strokeStyle = opt.thrKind === "warn" ? C.warn : C.danger;
+      g.globalAlpha = 0.6;
       g.setLineDash([4, 4]);
       g.beginPath(); g.moveTo(pad.l, ty); g.lineTo(pad.l + W, ty); g.stroke();
       g.setLineDash([]);
+      g.globalAlpha = 1;
     }
     series.forEach(function (s, k) {
       var arr = s.v;
       if (!arr || arr.length < 2) return;
-      g.beginPath(); g.lineWidth = 1.6; g.strokeStyle = COLORS[k % COLORS.length];
+      g.beginPath(); g.lineWidth = 1.6; g.strokeStyle = C.lines[k % C.lines.length];
       for (var i = 0; i < arr.length; i++) {
         var x = pad.l + W * i / (arr.length - 1);
         var v = Math.max(mn, Math.min(mx, arr[i]));
@@ -540,7 +559,7 @@
       g.stroke();
       var lv = Math.max(mn, Math.min(mx, arr[arr.length - 1]));
       var ly = pad.t + H * (1 - (lv - mn) / (mx - mn));
-      g.fillStyle = COLORS[k % COLORS.length];
+      g.fillStyle = C.lines[k % C.lines.length];
       g.beginPath(); g.arc(pad.l + W, ly, 2.4, 0, 7); g.fill();
     });
   }
@@ -571,9 +590,9 @@
       integ.push({ v: hist[name].integ });
     });
     var warn = st.warn_s || 6;
-    chart($("c-hb"), hb, { min: 0, max: Math.max(8, warn * 2), thr: warn, fix: 0 });
+    chart($("c-hb"), hb, { min: 0, max: Math.max(8, warn * 2), thr: warn, thrKind: "danger", fix: 0 });
     chart($("c-skew"), skew, { min: -1, max: 1, fix: 1 });
-    chart($("c-integ"), integ, { min: 90, max: 100, thr: 95, thrColor: "rgba(245,158,11,.5)", fix: 0 });
+    chart($("c-integ"), integ, { min: 90, max: 100, thr: 95, thrKind: "warn", fix: 0 });
 
     $("f-hb").textContent = (hb.length && hb[0].v.length) ? "最近 " + hb[0].v[hb[0].v.length - 1].toFixed(1) : "—";
     $("f-skew").textContent = (names.length && hist[names[0]] && hist[names[0]].skew.length)
@@ -693,6 +712,74 @@
         if (btn) { btn.textContent = "⤡"; btn.title = "还原（Esc）"; }
       }
     }
+  })();
+
+  /* ---------- 主题（深/浅 · 9 套配色，参考 dsh-cool-theme 预设） ---------- */
+  function modeText(mode, appearance) {
+    if (mode === "auto") return "跟随系统 · " + (appearance === "light" ? "浅色" : "深色");
+    return mode === "light" ? "浅色" : "深色";
+  }
+  function closeTheme() {
+    $("themePop").classList.remove("open");
+    $("btnTheme").classList.remove("on");
+    $("btnTheme").setAttribute("aria-expanded", "false");
+  }
+  function openTheme() {
+    syncThemeUI();
+    $("themePop").classList.add("open");
+    $("btnTheme").classList.add("on");
+    $("btnTheme").setAttribute("aria-expanded", "true");
+  }
+  function syncThemeUI() {
+    if (!window.DashTheme) return;
+    var t = DashTheme.get();
+    var p = DashTheme.presets[t.id] || DashTheme.presets.deep;
+    $("tpSub").textContent = p.label + " · " + modeText(t.mode, t.appearance);
+    $("tpMode").querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("on", b.dataset.mode === t.mode);
+    });
+    $("tpGrid").querySelectorAll(".tp-card").forEach(function (b) {
+      b.classList.toggle("on", b.dataset.theme === t.id);
+    });
+  }
+  function buildThemeGrid() {
+    $("tpGrid").innerHTML = DashTheme.order.map(function (id) {
+      var p = DashTheme.presets[id], d = p.dark;
+      return '<button type="button" class="tp-card" data-theme="' + id + '" title="' + esc(p.hint) + '">' +
+        '<span class="tp-dots"><i style="background:' + d.bg + '"></i><i style="background:' + d.panel2 + '"></i>' +
+        '<i style="background:' + d.info + '"></i><i style="background:' + d.ok + '"></i></span>' +
+        '<span class="tp-name">' + esc(p.label) + '</span>' +
+        '<span class="tp-hint">' + esc(p.hint) + '</span></button>';
+    }).join("");
+    $("tpGrid").querySelectorAll(".tp-card").forEach(function (b) {
+      b.addEventListener("click", function () {
+        DashTheme.set(b.dataset.theme, DashTheme.get().mode);
+      });
+    });
+  }
+  (function initThemeUI() {
+    if (!window.DashTheme) return;
+    buildThemeGrid();
+    syncThemeUI();
+    $("btnTheme").addEventListener("click", function (e) {
+      e.stopPropagation();
+      if ($("themePop").classList.contains("open")) closeTheme(); else openTheme();
+    });
+    $("tpClose").addEventListener("click", closeTheme);
+    $("tpReset").addEventListener("click", function () { DashTheme.reset(); });
+    $("tpMode").querySelectorAll("button").forEach(function (b) {
+      b.addEventListener("click", function () { DashTheme.set(DashTheme.get().id, b.dataset.mode); });
+    });
+    $("themePop").addEventListener("click", function (e) { e.stopPropagation(); });
+    document.addEventListener("click", function (e) {
+      if (!$("themePop").classList.contains("open")) return;
+      if ($("themePop").contains(e.target) || e.target === $("btnTheme")) return;
+      closeTheme();
+    });
+    document.addEventListener("dashthemechange", function () {
+      syncThemeUI();
+      setTimeout(drawAll, 30);
+    });
   })();
 
   poll(); pollCams();

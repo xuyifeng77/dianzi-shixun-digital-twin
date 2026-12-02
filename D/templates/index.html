@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>四目边缘 · 实验室数字孪生 · 监控看板</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -43,6 +44,7 @@
       <select id="nodeFilter" aria-label="节点筛选">
         <option value="all">全部节点</option>
       </select>
+      <button class="btn icon" id="btnTheme" title="切换主题（深/浅 · 9 套配色）" aria-haspopup="true" aria-expanded="false">◐</button>
       <button class="btn icon" id="btnHelp" title="字段与协议说明">?</button>
     </div>
   </div>
@@ -141,6 +143,22 @@
   </div>
 </div>
 
+<!-- 主题面板：深/浅 + 9 套配色（theme.js 提供色板，选择记 localStorage） -->
+<div class="theme-pop" id="themePop" role="dialog" aria-label="主题配色">
+  <div class="tp-head"><b>主题 · 配色</b><span class="sub" id="tpSub">深海 · 深色</span>
+    <button class="tp-close" id="tpClose" type="button" title="关闭（Esc）">✕</button></div>
+  <div class="tp-row"><span>外观</span>
+    <div class="tp-mode" id="tpMode">
+      <button type="button" data-mode="dark">深色</button>
+      <button type="button" data-mode="light">浅色</button>
+      <button type="button" data-mode="auto">跟随系统</button>
+    </div>
+  </div>
+  <div class="tp-grid" id="tpGrid"></div>
+  <div class="tp-foot"><span class="fnewnote">色板取自 dsh-cool-theme 预设 · 记在本机浏览器</span>
+    <button class="tp-reset" id="tpReset" type="button">恢复默认</button></div>
+</div>
+
 <!-- 帮助抽屉 -->
 <div class="drawer" id="drawer">
   <header><span class="bar"></span><b>字段与协议说明</b>
@@ -160,8 +178,11 @@
     ≤<span class="warnS">6</span> s 有新帧 = 在线；6–30 s = 链路异常（黄）；&gt;30 s = 离线（灰）。
     <h4>画面墙</h4>
     窗口数 = 实际连通数（3 s 内有帧）；点窗口铺满本卡，再点/Esc 还原；右上角 <b>⛶</b> 进浏览器全屏（Esc 退出）。
-    源地址用 <code>--camera CAM-01=rtsp://192.168.137.49/h264</code> 或 <code>D/cameras.json</code> 配；
+    源地址用 <code>--camera CAM-01=rtsp://192.168.5.9/h264</code> 或 <code>D/cameras.json</code> 配；
     实验室 ICS 是 554 端口 /h264，不是宿舍设计稿的 8554/cam1。
+    <h4>主题</h4>
+    顶栏 <b>◐</b> 打开主题面板：深色 / 浅色 / 跟随系统，9 套配色（深海、东京夜、北境、复古、德古拉、摩卡、森野、极简、赛博）。
+    配色参考 <code>dsh-cool-theme</code> 预设，选择存在 <code>localStorage["dash-theme"]</code>，刷新不丢。
     <h4>已知限制</h4>
     没配源的通道不出窗口；<code>--save-infer</code> 打开后才把 infer/count 落盘。
   </div>
