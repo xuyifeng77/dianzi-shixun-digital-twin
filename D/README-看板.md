@@ -40,6 +40,10 @@
 
 只用标准库，不用 `pip install`。**推荐两个窗口**，这样假数据和真流不会混：
 
+> **不想敲命令**：双击 `D\启动看板.bat` 即可。脚本会自动找 Python（PATH 里的 `python` / `py` 启动器 / DSH 自带解释器），
+> 起服务并打开浏览器；不带参数时用 `--mock` 假数据，接真板子时把参数写在后面，例如
+> `启动看板.bat --camera CAM-01=rtsp://192.168.5.9/h264`。关掉标题为 `dash-server` 的窗口即停止。
+
 ```bash
 cd D            # app.py 就在 D 根（旧 dashboard/ 子目录已取消）
 # 窗口 1：看板本体（0.0.0.0:8000 收帧 + 三页面）
@@ -123,6 +127,7 @@ curl http://127.0.0.1:8000/api/health
 | 文件 | 作用 |
 |---|---|
 | `app.py` | 纯标准库 `ThreadingHTTPServer`：`/`、`/api/state`、`/api/health`、`/static/*`、`/ingest`；事件落盘 |
+| `启动看板.bat` | Windows 一键启动：自动找 Python、起 8000 端口、打开浏览器（无参数=`--mock`） |
 | `mock_feed.py` | 假数据：先回填 5 min 剧本（危险→解除→注意→解除→拒绝→门磁→人次→重启），再每 2 s 一帧；env 值故意用**字符串**（复现 v1.4 行为，正好验证新旧两种都能收） |
 | `templates/index.html` | 单页骨架：总览条 + 三页签 + 6 个 canvas + 事件表 + 主题面板 |
 | `static/style.css` | 全部颜色走 CSS 变量；深/浅两套外观由 `theme.js` 注入 |
